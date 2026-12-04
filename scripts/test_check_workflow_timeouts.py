@@ -42,6 +42,23 @@ class ParseTests(unittest.TestCase):
         )
         self.assertEqual(gate.jobs_with_properties(text), {"build": {"runs-on", "steps", "timeout-minutes"}})
 
+    def test_property_line_before_any_job_key_is_ignored(self):
+        # A four-space line directly under `jobs:` with no job key yet
+        # (a malformed/hand-mangled workflow) must be dropped, not
+        # attributed to a job: the parser guard `current is None`
+        # returns before any jobs dict entry exists. The property is
+        # then re-attributed to the first real job key that follows.
+        text = (
+            "name: demo\n"
+            "on:\n"
+            "  push:\n"
+            "jobs:\n"
+            "    runs-on: ubuntu-latest\n"
+            "  build:\n"
+            "    runs-on: ubuntu-latest\n"
+        )
+        self.assertEqual(gate.jobs_with_properties(text), {"build": {"runs-on"}})
+
 
 class MissingTests(unittest.TestCase):
     def test_normal_job_without_timeout_is_reported(self):

@@ -111,14 +111,17 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
             "scripts/formula_parser.py,"
             "scripts/formula_test_fixtures.py,"
             "scripts/lib_emit_summary.py,"
-            "scripts/coverage_gate.py"
+            "scripts/coverage_gate.py,"
+            "scripts/check_workflow_paths.py,"
+            "scripts/check_workflow_timeouts.py"
         ),
         help=(
             "Comma-separated glob(s) to include in the coverage report "
             "(default: scripts/validate_formulae.py,"
             "scripts/formula_parser.py,"
             "scripts/formula_test_fixtures.py,scripts/lib_emit_summary.py,"
-            "scripts/coverage_gate.py)."
+            "scripts/coverage_gate.py,scripts/check_workflow_paths.py,"
+            "scripts/check_workflow_timeouts.py)."
         ),
     )
     return p.parse_args(argv)
