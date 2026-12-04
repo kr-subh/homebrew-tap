@@ -46,6 +46,7 @@ jobs:
   detect-changes:
     name: Detect formula/test changes
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     if: github.event_name == 'pull_request'
     outputs:
       changed: ${{ steps.changes.outputs.any }}
