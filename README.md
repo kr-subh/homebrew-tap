@@ -204,7 +204,7 @@ KC_ALLOWED_ORIGINS="https://console1.example.com,https://console2.example.com" k
 If `brew install`/`brew upgrade` is broken for any formula in this tap, start here:
 
 - [Formula Rollback Runbook](runbooks/formula-rollback.md) — detection, triage, rollback, and user self-service recovery steps
-- [Scheduled Workflow Failure Runbook](runbooks/scheduled-workflow-failure.md) — triage a failing `CodeQL Analysis`, `OpenSSF Scorecard`, `Fuzzing`, `Homebrew CI`, `Validate Formulae`, `Stale Issues`, or `actionlint` run; the automated `workflow_run`-based failure-alert workflow that files the tracking issue is already live
+- [Scheduled Workflow Failure Runbook](runbooks/scheduled-workflow-failure.md) — triage a failing `CodeQL Analysis`, `OpenSSF Scorecard`, `Fuzzing`, `Homebrew CI`, `Validate Formulae`, `Stale Issues`, or `actionlint` run; the automated `workflow_run`-based failure-alert workflow that files the tracking issue is already live; also covers the correlated [`pull_request_target` `startup_failure` burst class](runbooks/scheduled-workflow-failure.md#incident-class-correlated-startup_failure-bursts-on-pull_request_target-workflows) (unalerted by design — see the incident-class section for why)
 - [CI / Scheduled-Scan Failure Detection Runbook](runbooks/ci-scan-failure-detection.md) *(superseded — kept for historical background only)*
 - [SLOs/SLIs](docs/slo.md) — CI health targets and detection/mitigation time budgets
 - [File an incident report](https://github.com/kubestellar/homebrew-tap/issues/new?template=incident.md)

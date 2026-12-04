@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Drift tests for the ``pull_request_target`` ``startup_failure`` burst
+incident-class section of ``runbooks/scheduled-workflow-failure.md``.
+
+The incident-class section (first observed 2026-12-04 on PR #807) pins a
+set of repository-verifiable facts about the burst class and about the
+alert that does *not* cover it:
+
+1. The four workflows the section names as ``pull_request_target``-
+   triggered (``pr-verifier.yml``, ``greetings.yml``, ``ai-fix.yml``,
+   ``copilot-automation.yml``) all exist and still carry that trigger,
+   and no *other* workflow does — a workflow added to (or removed from)
+   the trigger changes the burst signature the section describes.
+2. ``scheduled-workflow-failure-issue.yml`` still gates on
+   ``conclusion == 'failure'`` only and still watches none of the four,
+   which is the factual basis of the section's "Not covered by any
+   alert" claim (and of the SLO doc's matching gap entry).
+3. The section heading and the links that point at it from
+   ``docs/slo.md``, ``README.md`` and the runbook's own header/Notes
+   lines stay in sync — the anchor is cross-referenced from four places,
+   and a rename silently breaks all four.
+
+These tests exist so the docs and the files they describe cannot drift
+apart silently: if any pinned fact changes, the docs and these tests
+must change together in the same PR.
+
+Written as a standalone ``unittest`` module (no third-party
+dependencies, same discipline as
+``scripts/test_scheduled_workflow_failure_issue_invariants.py``) so it
+is discovered by ``scripts/unittest_summary.sh`` from
+``.github/workflows/validate-formulae.yml``.
+"""
+
+import re
+import unittest
+from pathlib import Path
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
+RUNBOOK = REPO_ROOT / "runbooks" / "scheduled-workflow-failure.md"
+SLO_DOC = REPO_ROOT / "docs" / "slo.md"
+README = REPO_ROOT / "README.md"
+ALERT_WORKFLOW = WORKFLOWS_DIR / "scheduled-workflow-failure-issue.yml"
+
+# The exact heading the incident-class section uses. The GitHub anchor
+# generated from it is cross-linked from docs/slo.md, README.md and the
+# runbook's own header/Notes lines; every consumer must agree on it.
+SECTION_HEADING = (
+    "## Incident class: correlated `startup_failure` bursts on "
+    "`pull_request_target` workflows"
+)
+SECTION_ANCHOR = (
+    "scheduled-workflow-failure.md#incident-class-correlated-"
+    "startup_failure-bursts-on-pull_request_target-workflows"
+)
+
+# The four workflows the section names. pr-verifier.yml is self-contained
+# (no reusable-workflow call since #463); the other three call pinned
+# kubestellar/infra reusable workflows. The section's not-a-local-defect
+# argument leans on exactly this mixed population.
+PR_TARGET_WORKFLOW_FILES = (
+    "pr-verifier.yml",
+    "greetings.yml",
+    "ai-fix.yml",
+    "copilot-automation.yml",
+)
+
+# `pull_request_target:` at exactly two spaces of indentation = a trigger
+# key under `on:`, not a nested `types:` entry.
+_PR_TARGET_TRIGGER_RE = re.compile(r"^  pull_request_target:", re.MULTILINE)
+
+
+def _workflow_names_in_watch_list(alert_text: str) -> list[str]:
+    """Return the workflow names listed under on.workflow_run.workflows.
+
+    Mirrors the parsing contract of
+    test_scheduled_workflow_failure_issue_invariants.py (a run of
+    `      - "<name>"` lines terminated by the first non-list line).
+    """
+    block = re.search(
+        r"^\s*workflows:\s*\n((?:\s+-\s+\"[^\"]+\"\s*\n)+)",
+        alert_text,
+        re.MULTILINE,
+    )
+    if block is None:
+        return []
+    return re.findall(r'^\s*-\s+"([^"]+)"\s*$', block.group(1), re.MULTILINE)
+
+
+class PrTargetStartupFailureDocDriftTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.runbook_text = RUNBOOK.read_text(encoding="utf-8")
+        cls.alert_text = ALERT_WORKFLOW.read_text(encoding="utf-8")
+        cls.slo_text = SLO_DOC.read_text(encoding="utf-8")
+        cls.readme_text = README.read_text(encoding="utf-8")
+
+    # ------------------------------------------------------------------
+    # 1. The named workflows still match reality.
+    # ------------------------------------------------------------------
+    def test_named_pr_target_workflows_exist(self):
+        for name in PR_TARGET_WORKFLOW_FILES:
+            with self.subTest(workflow=name):
+                self.assertTrue(
+                    (WORKFLOWS_DIR / name).is_file(),
+                    f"the incident-class section names {name}, but it does "
+                    "not exist in .github/workflows/ — update the section "
+                    "(and its observed-instance table) in the same PR",
+                )
+
+    def test_named_workflows_still_trigger_on_pr_target(self):
+        for name in PR_TARGET_WORKFLOW_FILES:
+            with self.subTest(workflow=name):
+                text = (WORKFLOWS_DIR / name).read_text(encoding="utf-8")
+                self.assertRegex(
+                    text,
+                    _PR_TARGET_TRIGGER_RE,
+                    f"{name} no longer triggers on pull_request_target; "
+                    "the incident-class section's burst signature (all "
+                    "`pull_request_target` workflows failing together) "
+                    "no longer describes this repository",
+                )
+
+    def test_no_other_workflow_triggers_on_pr_target(self):
+        others = sorted(
+            path.name
+            for path in WORKFLOWS_DIR.glob("*.yml")
+            if path.name not in PR_TARGET_WORKFLOW_FILES
+            and _PR_TARGET_TRIGGER_RE.search(
+                path.read_text(encoding="utf-8")
+            )
+        )
+        self.assertEqual(
+            others,
+            [],
+            "workflows beyond the four the incident-class section names "
+            f"now trigger on pull_request_target: {others}. The burst "
+            "signature the section documents has changed — update the "
+            "section and PR_TARGET_WORKFLOW_FILES together",
+        )
+
+    def test_pr_verifier_is_self_contained(self):
+        # The section's not-a-local-defect argument leans on pr-verifier
+        # being self-contained (no reusable-workflow call since #463): a
+        # workflow that calls no reusable workflow cannot fail because a
+        # reusable-workflow pin broke. If this ever regresses, the
+        # argument needs re-deriving, not just the file list.
+        text = (WORKFLOWS_DIR / "pr-verifier.yml").read_text(encoding="utf-8")
+        self.assertNotRegex(
+            text,
+            r"^\s*uses:\s*\S+/\.github/workflows/",
+            re.MULTILINE,
+        )
+
+    # ------------------------------------------------------------------
+    # 2. The "not covered by any alert" claim stays true.
+    # ------------------------------------------------------------------
+    def test_alert_gate_still_excludes_startup_failure(self):
+        self.assertIn(
+            "github.event.workflow_run.conclusion == 'failure'",
+            self.alert_text,
+            "scheduled-workflow-failure-issue.yml no longer gates on "
+            "conclusion == 'failure' only — if it now admits "
+            "startup_failure, the incident-class section's and "
+            "docs/slo.md's not-covered claims are stale and must be "
+            "updated in the same change",
+        )
+
+    def test_alert_watch_list_has_no_pr_target_workflow(self):
+        watched = _workflow_names_in_watch_list(self.alert_text)
+        for name in ("PR Verifier", "Greetings", "AI Fix with Copilot",
+                     "Copilot PR Automation"):
+            with self.subTest(workflow=name):
+                self.assertNotIn(
+                    name,
+                    watched,
+                    f"scheduled-workflow-failure-issue.yml now watches "
+                    f"{name!r} — the incident-class section's and "
+                    "docs/slo.md's not-covered claims are stale; update "
+                    "them in the same change",
+                )
+
+    # ------------------------------------------------------------------
+    # 3. Every cross-reference to the section stays intact.
+    # ------------------------------------------------------------------
+    def test_section_heading_exists(self):
+        self.assertIn(
+            SECTION_HEADING,
+            self.runbook_text,
+            "the incident-class section heading was renamed; every anchor "
+            "that points at it (docs/slo.md, README.md, the runbook's own "
+            "header and Notes lines, and this test) must be updated in "
+            "the same PR",
+        )
+
+    def test_slo_doc_links_the_section_anchor(self):
+        self.assertIn(
+            SECTION_ANCHOR,
+            self.slo_text,
+            "docs/slo.md no longer links the incident-class anchor — its "
+            "alert-coverage-gap entry would point nowhere",
+        )
+
+    def test_readme_links_the_section_anchor(self):
+        self.assertIn(
+            SECTION_ANCHOR,
+            self.readme_text,
+            "README.md no longer links the incident-class anchor from its "
+            "runbook index row",
+        )
+
+    def test_runbook_header_and_notes_link_the_section(self):
+        # The runbook's own "Applies to" line and Notes section both
+        # point at the section; both use the same anchor form.
+        self.assertEqual(
+            self.runbook_text.count(f"(#{SECTION_ANCHOR.split('#')[1]})"),
+            2,
+            "the runbook's header/Notes cross-references to the "
+            "incident-class section changed — they are the discovery path "
+            "from the auto-filed-issue workflow to the burst guidance",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
