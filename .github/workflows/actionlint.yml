@@ -104,6 +104,12 @@ jobs:
         # or a PR touching only a helper skips the CI that exercises it.
         run: python3 scripts/check_workflow_paths.py
 
+      - name: Check every normal job declares timeout-minutes
+        # Gate for #788/#789: no normal job may rely on GitHub's 360-minute
+        # default. Reusable-workflow callers are exempt (the key is rejected
+        # on calling jobs); their cap lives in kubestellar/infra.
+        run: python3 scripts/check_workflow_timeouts.py
+
       - name: Emit CI-observability summary
         if: always()
         env:
