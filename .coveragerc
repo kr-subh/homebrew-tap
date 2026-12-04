@@ -35,12 +35,23 @@ branch = True
 #     drops below 100%, a regression in the gate could allow the modules
 #     above to drift below their ratchet without CI catching it. Guard
 #     the guard.
+#   * check_workflow_paths.py — the workflow path-filter gate invoked by
+#     .github/workflows/actionlint.yml's ``workflow-paths`` job (see
+#     #793/#790's accepted proposal). A silent regression here could let
+#     a workflow's ``paths:`` filter stop covering the scripts it invokes,
+#     so helper edits skip CI again — the exact gap the gate closed.
+#   * check_workflow_timeouts.py — the workflow job-timeout gate added in
+#     #807 and wired in #812. A silent regression here could let a new
+#     workflow job rely on GitHub's 360-minute default again, the
+#     incident class that billed a runner for six hours (#788/#789).
 include =
     scripts/validate_formulae.py
     scripts/formula_parser.py
     scripts/formula_test_fixtures.py
     scripts/lib_emit_summary.py
     scripts/coverage_gate.py
+    scripts/check_workflow_paths.py
+    scripts/check_workflow_timeouts.py
 
 [report]
 show_missing = True
