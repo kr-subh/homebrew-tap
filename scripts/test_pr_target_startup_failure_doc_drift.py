@@ -19,6 +19,13 @@ alert that does *not* cover it:
    ``docs/slo.md``, ``README.md`` and the runbook's own header/Notes
    lines stay in sync — the anchor is cross-referenced from four places,
    and a rename silently breaks all four.
+4. The recurrence record ("The day did not stop there") pins the
+   all-day shape of the 2026-12-04 event (22/22 runs, five branches,
+   still failing at 12:44Z) and the escalation decision that shape
+   forces (the criterion in response step 4 was crossed; the only viable
+   detector is a scheduled Actions-API patrol, per the console-kb#3980
+   constraint). A doc that regresses to "short transient" framing, or
+   proposes a watch-list arm that provably cannot fire, fails here.
 
 These tests exist so the docs and the files they describe cannot drift
 apart silently: if any pinned fact changes, the docs and these tests
@@ -69,6 +76,19 @@ PR_TARGET_WORKFLOW_FILES = (
 # `pull_request_target:` at exactly two spaces of indentation = a trigger
 # key under `on:`, not a nested `types:` entry.
 _PR_TARGET_TRIGGER_RE = re.compile(r"^  pull_request_target:", re.MULTILINE)
+
+# The recurrence record for the 2026-12-04 event. The observed-instance
+# table alone describes only the first hour (five runs on one branch);
+# the record underneath it carries the all-day facts and is the part an
+# operator reads to size the outage and decide on escalation.
+RECURRENCE_HEADING = "#### The day did not stop there (recurrence record)"
+RECURRENCE_COUNT_CLAIM = "**22 of 22 runs, zero successes**"
+RECURRENCE_LAST_OBSERVED = "12:44:26Z"
+# The constraint proven in kubestellar/console-kb#3980: a workflow_run
+# arm cannot observe a startup_failure source run. Any proposal in this
+# repo's docs must be the scheduled Actions-API patrol, not the arm.
+ARM_CANNOT_FIRE_WARNING = "cannot observe a source run that\n   concluded `startup_failure`"
+PATROL_PROPOSAL = "scheduled Actions-API patrol"
 
 
 def _workflow_names_in_watch_list(alert_text: str) -> list[str]:
@@ -219,6 +239,103 @@ class PrTargetStartupFailureDocDriftTests(unittest.TestCase):
             "the runbook's header/Notes cross-references to the "
             "incident-class section changed — they are the discovery path "
             "from the auto-filed-issue workflow to the burst guidance",
+        )
+
+    # ------------------------------------------------------------------
+    # 4. The all-day recurrence record stays intact.
+    # ------------------------------------------------------------------
+    def test_recurrence_record_section_exists(self):
+        self.assertIn(
+            RECURRENCE_HEADING,
+            self.runbook_text,
+            "the recurrence record subsection was renamed or removed; the "
+            "observed-instance table alone describes only the first hour "
+            "of the 2026-12-04 event, and docs/slo.md's gap entry cites "
+            "the all-day shape — keep them in the same PR",
+        )
+
+    def test_recurrence_record_pins_all_day_count(self):
+        self.assertIn(
+            RECURRENCE_COUNT_CLAIM,
+            self.runbook_text,
+            "the 22-of-22 all-day count is no longer pinned in the "
+            "runbook; if the count changed (new runs verified on a later "
+            "audit), update the record and this constant together rather "
+            "than dropping the count",
+        )
+
+    def test_recurrence_record_pins_last_observed_time(self):
+        self.assertIn(
+            RECURRENCE_LAST_OBSERVED,
+            self.runbook_text,
+            "the last-observed timestamp of the 2026-12-04 event is no "
+            "longer pinned; the record's 'through at least' bound is what "
+            "makes the duration claim decidable — update it and this "
+            "constant together",
+        )
+
+    def test_response_names_the_sibling_check_as_discriminator(self):
+        # The response ladder's step 3 test ("later, different PR") was
+        # true all day on 2026-12-04 while the sibling check was false in
+        # every sibling; the runbook must keep saying the sibling check,
+        # not the recurrence count, is the discriminator.
+        self.assertIn(
+            "the sibling check is the discriminator,\n   not the recurrence count",
+            self.runbook_text,
+            "the runbook no longer states that the sibling check (not the "
+            "recurrence count) is the external-vs-repo-local "
+            "discriminator; on 2026-12-04 recurrence alone would have "
+            "misclassified an org-wide external outage as repo-local",
+        )
+
+    def test_response_step4_records_crossed_criterion(self):
+        self.assertIn(
+            "**The 2026-12-04 event crossed this criterion**",
+            self.runbook_text,
+            "response step 4 no longer records that the 2026-12-04 event "
+            "crossed the escalation criterion; the full-day 100%-failure "
+            "shape is the documented instance of 'materially delays PR "
+            "processing' and the trigger for the patrol proposal",
+        )
+
+    def test_response_step4_warns_arm_cannot_fire(self):
+        self.assertIn(
+            ARM_CANNOT_FIRE_WARNING,
+            self.runbook_text,
+            "the runbook's detection proposal no longer carries the "
+            "console-kb#3980 constraint that a workflow_run arm can "
+            "never observe a startup_failure source run; without it a "
+            "reader will propose the arm and it will silently never fire",
+        )
+
+    def test_response_step4_proposes_the_patrol(self):
+        self.assertIn(
+            PATROL_PROPOSAL,
+            self.runbook_text,
+            "the runbook's detection proposal no longer names the "
+            "scheduled Actions-API patrol as the only viable detector; "
+            "the arm alternative is proven dead (console-kb#3980)",
+        )
+
+    def test_slo_doc_carries_the_all_day_shape(self):
+        # docs/slo.md's alert-coverage-gap entry must describe the same
+        # event shape the runbook records, not the first-hour version.
+        self.assertIn(
+            "22 of 22 in this repository",
+            self.slo_text,
+            "docs/slo.md's alert-coverage-gap entry no longer carries the "
+            "all-day (22/22) shape of the 2026-12-04 event; it and the "
+            "runbook's recurrence record must agree",
+        )
+
+    def test_slo_doc_warns_arm_cannot_fire(self):
+        self.assertIn(
+            "can never observe these runs",
+            self.slo_text,
+            "docs/slo.md's alert-coverage-gap entry no longer warns that "
+            "a workflow_run arm cannot observe startup_failure runs; "
+            "without the constraint a reader will conclude the existing "
+            "alert workflow only needs a watch-list addition",
         )
 
 

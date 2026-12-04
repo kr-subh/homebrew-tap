@@ -109,6 +109,33 @@ succeeded (`Homebrew CI`, `Validate Formulae`, `actionlint`,
 `CodeQL Analysis`; `Copilot DCO` skipped by its guard), and PR #807's status
 check rollup stayed green throughout.
 
+#### The day did not stop there (recurrence record)
+
+Those five runs were the first hour of an **all-day outage**, not the whole
+event. Every `pull_request_target` run in this repository on 2026-12-04
+failed `startup_failure` — **22 of 22 runs, zero successes** — across five
+branches (06:43:51Z through at least 12:44:26Z, the last run observed while
+writing this record):
+
+| Branch (PR) | Runs | Window (UTC) |
+|-------------|------|--------------|
+| `ci-maintainer/workflow-timeout-gate` (#807) | 6 | 06:43:51-09:02:10 |
+| `ops/pr-target-startup-failure-runbook` (#809) | 4 | 08:31:13-08:31:16 |
+| `telemetry/actionlint-summary-workflow-paths` (#811) | 4 | 11:20:52-11:20:55 |
+| `scanner/fix-806-timeouts` | 4 | 11:49:33-11:49:36 |
+| `quality/gate-ratchet-membership` | 4 | 12:44:23-12:44:26 |
+
+The 12:44Z recurrence on `quality/gate-ratchet-membership` carries the same
+verified signature (run 47337042421: zero jobs, logs 404) while every
+`pull_request`-triggered workflow on the same head SHA at the same second
+stayed green (`Homebrew CI`, `Validate Formulae`, `actionlint`, `CodeQL
+Analysis` all `success`; `Copilot DCO` skipped by its guard) — so the burst
+was still active **after** runbook PR #809 itself was opened, reviewed and
+merged mid-burst (09:17:33Z), and after PR #811 merged at 12:04:01Z. The
+greeting and Copilot conveniences did not run on a single PR event in this
+repository all day, including on the PRs that fixed the very documentation
+of the outage.
+
 ### Why it is not a local defect
 
 - The four workflow files are byte-identical between the failing head
@@ -131,6 +158,16 @@ check rollup stayed green throughout.
   `kubestellar/console-marketplace` (04:12:39Z), `kubestellar/kubestellar-mcp`
   and `kubestellar/console-kb` through 07:43Z — including self-contained
   workflows with no `kubestellar/infra` pin in every one of them.
+- The correlation held **all day at a 100% failure rate in every checked
+  sibling**: as of 2026-12-04 12:49Z, every `pull_request_target` run of the
+  day in `console` (100), `console-kb` (100), `console-marketplace` (32),
+  `docs` (77) and `kubestellar-mcp` (62) concluded `startup_failure`, with
+  zero successes, and fresh failures were still appearing (mcp at 12:46:05Z,
+  homebrew-tap at 12:44:26Z). The last successful `pull_request_target` run
+  org-wide predates the event by more than a day (`docs` 2026-12-01T23:07:23Z,
+  `console-kb` 2026-12-02T06:02:28Z, `console` 2026-12-02T05:08:02Z,
+  `console-marketplace` 2026-12-01T06:28:15Z, `kubestellar-mcp`
+  2026-12-01T00:50:46Z).
 - Conclusion: a transient external condition on GitHub's privileged
   (`pull_request_target`) dispatch path, not a repository regression. The
   repo-local `startup_failure` classes this tap has hit before (the broken
@@ -184,8 +221,10 @@ done
    adds real risk against a transient. The repo-local `startup_failure`
    classes this tap has hit before (#160, #463) were permanent and
    repo-unique; duration alone does not change the classification — the
-   2026-12-04 window ran over five hours across the org and cleared with no
-   repository change anywhere.
+   2026-12-04 window ran over six hours in this repository and more than ten
+   org-wide before this record was written, with no repository change
+   clearing it anywhere. Duration does, however, change the *escalation*
+   decision (see step 4).
 3. Watch the next `pull_request`/`pull_request_target` events on a new PR in
    this repo. If the same workflow names fail `startup_failure` on a *later,
    different* PR while `pull_request`-triggered workflows stay green, **and
@@ -193,14 +232,30 @@ done
    from the #160/#463 playbook (check that every `uses:` pin resolves and the
    caller file parses). The sibling check is the discriminator:
    same-window correlation across repos means external; a repo failing alone
-   means repo-local.
+   means repo-local. Note that on 2026-12-04 the "later, different PR" half
+   of this test was true all day (five branches, six hours) while the
+   "siblings are clean" half was false in every sibling — which is why the
+   burst stayed classified external; the sibling check is the discriminator,
+   not the recurrence count.
 4. If bursts recur at a rate that materially delays PR processing (e.g. the
    PR-title check never running on new PRs), file an issue proposing a
    `startup_failure` arm for `scheduled-workflow-failure-issue.yml` — the
    watch list would also need the `pull_request_target` workflow names
    added, and both edits live under `.github/workflows/`, which this lane's
    token cannot push; a maintainer or a workflows-capable lane must land
-   them.
+   them. **The 2026-12-04 event crossed this criterion** (a full day at a
+   100% failure rate across the org: the PR-title check, greetings and both
+   Copilot conveniences ran on zero PR events), so a detection proposal is
+   warranted for that day's class even though the response in step 2 (no
+   workflow churn) remains correct. Be aware of the constraint proven in
+   [kubestellar/console-kb#3980](https://github.com/kubestellar/console-kb/issues/3980):
+   a `workflow_run`-triggered arm cannot observe a source run that
+   concluded `startup_failure` — GitHub does not start the downstream run
+   for such a source — so a watch-list-plus-arm edit cannot work; the only
+   viable detector is a scheduled Actions-API patrol (a `cron` workflow
+   querying `gh api .../actions/runs?status=startup_failure` over a lookback
+   window and filing a deduplicated issue), which also lives under
+   `.github/workflows/` and needs the same permissions to land.
 
 ## Closing the Loop
 
@@ -223,7 +278,10 @@ done
   [`pull_request_target` `startup_failure` burst
   class](#incident-class-correlated-startup_failure-bursts-on-pull_request_target-workflows)
   above: those runs produce no check run at all, so neither the PR's status
-  rollup nor the alert workflow shows them.
+  rollup nor the alert workflow shows them. On 2026-12-04 that blindness was
+  total for a full day (22/22 runs here, 100% of sibling runs too), detected
+  only by an operator querying the Actions API — which is exactly what the
+  patrol proposal in response step 4 exists to fix.
 - No runtime backend or metrics exporter is added by this mechanism; it is a
   GitHub Actions `workflow_run` → `gh issue create`/`comment` job only, per the
   no-backend-configured scope of this repository (see `docs/slo.md`).
