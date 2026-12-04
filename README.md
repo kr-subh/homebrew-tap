@@ -134,19 +134,36 @@ This downloads and runs the pre-built KubeStellar Console binary, starts `kc-age
 
 ### Configuration
 
+The quick-start script is configured with flags, not environment variables
+(there is no `KC_CONSOLE_PORT` or `KC_DATA_DIR`; those described the launcher
+wrapper of the Homebrew formula removed in #22):
+
+| Flag | Description | Default |
+|------|-------------|---------|
+| `--port`, `-p` | Console server port | `8080` |
+| `--dir`, `-d` | Install directory (binaries, PID files, logs, `.env`) | `./kubestellar-console` |
+| `--version`, `-v` | Console release tag to install | latest stable |
+| `--channel`, `-c` | Update channel: `stable` or `unstable` | from `~/.kc/settings.json`, else `stable` |
+
 | Environment Variable | Description | Default |
 |---------------------|-------------|---------|
-| `KC_CONSOLE_PORT` | Console server port | `8080` |
-| `KC_DATA_DIR` | Data directory for PID files, logs, .env | `~/.kubestellar-console` |
 | `GITHUB_CLIENT_ID` | GitHub OAuth client ID (optional) | (none) |
 | `GITHUB_CLIENT_SECRET` | GitHub OAuth client secret (optional) | (none) |
 
-To enable GitHub OAuth login, create `~/.kubestellar-console/.env`:
+To enable GitHub OAuth login, create `.env` either in the install directory
+(`./kubestellar-console/.env`) or in the directory you run the script from —
+`start.sh` reads both. A `~/.kubestellar-console/.env` is **not** read:
 
 ```bash
+mkdir -p ./kubestellar-console
+cat > ./kubestellar-console/.env <<'EOF'
 GITHUB_CLIENT_ID=your-client-id
 GITHUB_CLIENT_SECRET=your-client-secret
+EOF
 ```
+
+Without OAuth credentials the console runs with local kubeconfig access and
+no GitHub sign-in.
 
 ## kc-agent
 
@@ -170,8 +187,15 @@ kc-agent
 
 | Environment Variable | Description | Default |
 |---------------------|-------------|---------|
-| `KC_ALLOWED_ORIGINS` | Comma-separated list of allowed origins for CORS | localhost only |
-| `KC_AGENT_TOKEN` | Optional shared secret for authentication | (none) |
+| `KC_ALLOWED_ORIGINS` | Comma-separated list of extra allowed origins for WebSocket connections | localhost, `127.0.0.1`, `console.kubestellar.io`, and `*.ibm.com` |
+| `KC_AGENT_TOKEN` | Shared secret for authentication (browser/WebSocket requests must present it) | auto-generated random token per session (printed to stderr) |
+| `--allowed-origins` flag | Comma-separated extra origins, same as the env var | (none) |
+
+Since `v0.3.43`, when `KC_AGENT_TOKEN` is unset the agent auto-generates a
+random per-session token and is never unauthenticated; set the variable to
+pin a stable secret across restarts (see the
+[kc-agent authentication section](https://github.com/kubestellar/console#kc-agent-bridge-self-hosted-console-to-your-clusters)
+of the upstream README).
 
 #### Adding Custom Origins
 
@@ -187,9 +211,9 @@ KC_ALLOWED_ORIGINS="https://console1.example.com,https://console2.example.com" k
 
 ### Security
 
-- **Origin Validation**: Only allows connections from configured origins
+- **Origin Validation**: Only allows WebSocket connections from the default origins (localhost, `127.0.0.1`, `console.kubestellar.io`, `*.ibm.com`) plus any origins you add via `KC_ALLOWED_ORIGINS` or `--allowed-origins`
 - **Localhost Only**: Binds to `127.0.0.1` - not accessible from other machines
-- **Optional Token Auth**: Can require a shared secret via `KC_AGENT_TOKEN`
+- **Token Auth**: Always authenticated - a shared secret via `KC_AGENT_TOKEN` when set, otherwise an auto-generated random per-session token
 - **Command Allowlist**: Only permits safe kubectl commands
 
 ## Links
