@@ -256,6 +256,28 @@ for all three formulae, on macOS and Linux, amd64 and arm64.
   runner's only outcome record was its own free-text "run_shell_tests.sh
   summary: N passed, M failed, T total" line (still emitted unchanged),
   not a grep-able, fixed-shape JSON record.
+- **Alert-coverage gap, recorded deliberately:** correlated
+  `pull_request_target` `startup_failure` bursts (all four such workflows
+  failing with zero jobs, zero check runs and 404 logs on one PR event,
+  while every `pull_request`-triggered workflow on the same head SHA stays
+  green) are **not alerted on**, and are intentionally left that way. First
+  observed in this repository on 2026-12-04 06:43:51-06:51:25 UTC on
+  PR [#807](https://github.com/kubestellar/homebrew-tap/pull/807)'s head,
+  same-minute correlated with sibling `kubestellar/*` repositories across a
+  02:54-08:16 UTC window — an external transient on GitHub's privileged
+  dispatch path, not a repo-local defect (evidence and the response ladder:
+  [Scheduled Workflow Failure Runbook — incident
+  class](../runbooks/scheduled-workflow-failure.md#incident-class-correlated-startup_failure-bursts-on-pull_request_target-workflows)).
+  Merge safety was never at risk (both required checks run on
+  `pull_request` and were green on the affected head), so the cost of the
+  gap is misdirected triage time, not user impact — and paging on every
+  external burst would alert on a condition this repository cannot act on
+  beyond the runbook's response steps. The runbook names the exact
+  escalation criterion (a burst recurring on a later, different PR while
+  siblings are clean) at which proposing a `startup_failure` arm for
+  [`scheduled-workflow-failure-issue.yml`](../.github/workflows/scheduled-workflow-failure-issue.yml)
+  becomes the right move; both edits that arm needs live under
+  `.github/workflows/`.
 
 ## Recommendations (no backend configured)
 
