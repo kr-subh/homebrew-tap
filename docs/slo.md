@@ -272,23 +272,34 @@ for all three formulae, on macOS and Linux, amd64 and arm64.
   failing with zero jobs, zero check runs and 404 logs on one PR event,
   while every `pull_request`-triggered workflow on the same head SHA stays
   green) are **not alerted on**, and are intentionally left that way. First
-  observed in this repository on 2026-12-04 06:43:51-06:51:25 UTC on
-  PR [#807](https://github.com/kubestellar/homebrew-tap/pull/807)'s head,
-  same-minute correlated with sibling `kubestellar/*` repositories across a
-  02:54-08:16 UTC window — an external transient on GitHub's privileged
-  dispatch path, not a repo-local defect (evidence and the response ladder:
+  observed in this repository on 2026-12-04 06:43:51 UTC on
+  PR [#807](https://github.com/kubestellar/homebrew-tap/pull/807)'s head;
+  the event did not stay a short transient — **every** `pull_request_target`
+  run that day failed (22 of 22 in this repository, 06:43:51Z through at
+  least 12:44:26Z), same-minute correlated with sibling `kubestellar/*`
+  repositories across an org-wide window that began at 02:54:36Z, ran past
+  12:46Z, and hit 100% of checked sibling runs too — an external condition
+  on GitHub's privileged dispatch path, not a repo-local defect (evidence
+  and the response ladder:
   [Scheduled Workflow Failure Runbook — incident
   class](../runbooks/scheduled-workflow-failure.md#incident-class-correlated-startup_failure-bursts-on-pull_request_target-workflows)).
   Merge safety was never at risk (both required checks run on
-  `pull_request` and were green on the affected head), so the cost of the
+  `pull_request` and were green on every affected head), so the cost of the
   gap is misdirected triage time, not user impact — and paging on every
   external burst would alert on a condition this repository cannot act on
   beyond the runbook's response steps. The runbook names the exact
-  escalation criterion (a burst recurring on a later, different PR while
-  siblings are clean) at which proposing a `startup_failure` arm for
+  escalation criterion for proposing detection (a burst recurring at a rate
+  that materially delays PR processing — crossed by the full-day,
+  100%-failure 2026-12-04 event, on which the PR-title check, greetings and
+  both Copilot conveniences ran on zero PR events) and records the
+  constraint proven in
+  [kubestellar/console-kb#3980](https://github.com/kubestellar/console-kb/issues/3980):
+  a `workflow_run`-triggered arm in
   [`scheduled-workflow-failure-issue.yml`](../.github/workflows/scheduled-workflow-failure-issue.yml)
-  becomes the right move; both edits that arm needs live under
-  `.github/workflows/`.
+  can never observe these runs (GitHub does not start the downstream run for
+  a `startup_failure` source), so the only viable detector is a scheduled
+  Actions-API patrol, which lives under `.github/workflows/` and needs a
+  workflows-capable lane or maintainer to land.
 
 ## Recommendations (no backend configured)
 
