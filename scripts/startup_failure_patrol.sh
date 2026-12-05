@@ -51,6 +51,7 @@
 # Stdout-only structured output: no exporter, metrics backend, or
 # off-box data flow is added.
 
+# shellcheck disable=SC2016  # literal backtick/markdown strings in single quotes, not variable expansion
 set -uo pipefail
 
 mode="${1:-}"
