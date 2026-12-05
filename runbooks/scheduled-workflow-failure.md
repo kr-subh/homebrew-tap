@@ -1,7 +1,7 @@
 # Scheduled Workflow Failure Runbook
 
 **Repository:** `kubestellar/homebrew-tap`
-**Applies to:** `CodeQL Analysis`, `OpenSSF Scorecard`, `Fuzzing`, `Homebrew CI`, `Validate Formulae`, `Stale Issues`, `actionlint`, and the [`pull_request_target` `startup_failure` burst class](#incident-class-correlated-startup_failure-bursts-on-pull_request_target-workflows)
+**Applies to:** `CodeQL Analysis`, `OpenSSF Scorecard`, `Fuzzing`, `Homebrew CI`, `Validate Formulae`, `Stale Issues`, `actionlint`, `Startup Failure Patrol`, and the [`pull_request_target` `startup_failure` burst class](#incident-class-correlated-startup_failure-bursts-on-pull_request_target-workflows)
 
 ---
 
@@ -15,8 +15,8 @@ These issues are created by
 [#551](https://github.com/kubestellar/homebrew-tap/pull/551)) whenever:
 
 - A scheduled (`cron`) or manually (`workflow_dispatch`) triggered run of
-  `CodeQL Analysis`, `OpenSSF Scorecard`, `Fuzzing`, `Stale Issues`, or
-  `actionlint` fails, or
+  `CodeQL Analysis`, `OpenSSF Scorecard`, `Fuzzing`, `Stale Issues`,
+  `actionlint`, or `Startup Failure Patrol` fails, or
 - `Homebrew CI` or `Validate Formulae` fails on `main`.
 
 This closes the alert gap described in [`docs/slo.md`](../docs/slo.md#slos-service-level-objectives):
@@ -91,7 +91,12 @@ check here before re-investigating from scratch.
 
 ## Incident class: correlated `startup_failure` bursts on `pull_request_target` workflows
 
-**Not covered by any alert in this repository.**
+**Covered since the startup-failure patrol landed**
+([`.github/workflows/startup-failure-patrol.yml`](../.github/workflows/startup-failure-patrol.yml),
+the scheduled Actions-API patrol response step 4 below proposes): a daily
+cron run queries the Actions API for `startup_failure` runs over a
+26-hour lookback window and files a deduplicated `workflow-failure`
+issue. Before the patrol, this class was **not covered by any alert**:
 `scheduled-workflow-failure-issue.yml`'s job gate is
 `conclusion == 'failure'` only, and its watch list contains none of the four
 `pull_request_target`-triggered workflows (`pr-verifier.yml`, `greetings.yml`,
@@ -270,7 +275,14 @@ done
    viable detector is a scheduled Actions-API patrol (a `cron` workflow
    querying `gh api .../actions/runs?status=startup_failure` over a lookback
    window and filing a deduplicated issue), which also lives under
-   `.github/workflows/` and needs the same permissions to land.
+   `.github/workflows/` and needs the same permissions to land. **The patrol
+   has landed:** [`startup-failure-patrol.yml`](../.github/workflows/startup-failure-patrol.yml)
+   runs daily (08:13 UTC), queries `startup_failure` runs over a 26-hour
+   lookback, and its query, window filter and issue body are
+   regression-tested in `scripts/startup_failure_patrol.sh` (see
+   `scripts/test_startup_failure_patrol.sh`). The response in step 2 (no
+   workflow churn during a sibling-correlated burst) remains correct; the
+   patrol detects, a human still classifies using the ladder above.
 
 ## Closing the Loop
 
@@ -296,7 +308,11 @@ done
   rollup nor the alert workflow shows them. On 2026-12-04 that blindness was
   total for a full day (22/22 runs here, 100% of sibling runs too), detected
   only by an operator querying the Actions API — which is exactly what the
-  patrol proposal in response step 4 exists to fix.
+  [`startup-failure-patrol.yml`](../.github/workflows/startup-failure-patrol.yml)
+  patrol that response step 4 proposed now automates: since it landed, a
+  daily scheduled run queries the Actions API for `startup_failure` runs
+  over a 26-hour lookback and files a deduplicated `workflow-failure`
+  issue, so the burst class is no longer blind.
 - No runtime backend or metrics exporter is added by this mechanism; it is a
   GitHub Actions `workflow_run` → `gh issue create`/`comment` job only, per the
   no-backend-configured scope of this repository (see `docs/slo.md`).

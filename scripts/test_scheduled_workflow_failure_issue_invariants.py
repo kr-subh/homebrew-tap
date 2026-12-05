@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Invariant tests for .github/workflows/scheduled-workflow-failure-issue.yml.
 
-This workflow is the single alert gate for the 7 scheduled / main-push
+This workflow is the single alert gate for the 8 scheduled / main-push
 workflow failures named by ``docs/slo.md`` lines 16-18:
 
     CodeQL Analysis, OpenSSF Scorecard, Fuzzing, Homebrew CI,
-    Validate Formulae, Stale Issues, actionlint
+    Validate Formulae, Stale Issues, actionlint, Startup Failure Patrol
+
+(``Startup Failure Patrol`` joined the list when the patrol landed; a
+``workflow_run`` arm can observe the patrol's own ordinary failures,
+unlike the ``startup_failure`` runs it patrols.)
 
 Its two load-bearing invariants were previously untested:
 
@@ -51,6 +55,10 @@ EXPECTED_WATCHED_WORKFLOWS = {
     "Validate Formulae",
     "Stale Issues",
     "actionlint",
+    # Added when startup-failure-patrol.yml landed: a workflow_run arm
+    # can observe the patrol's own ordinary failures (unlike the
+    # startup_failure runs it patrols), so a dead patrol is not silent.
+    "Startup Failure Patrol",
 }
 
 

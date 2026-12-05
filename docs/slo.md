@@ -15,14 +15,19 @@ applied in #441; see the
 [Scheduled Workflow Failure Runbook](../runbooks/scheduled-workflow-failure.md))
 that closes most of the alert gaps described below — it watches `CodeQL
 Analysis`, `OpenSSF Scorecard`, `Fuzzing`, `Homebrew CI`, `Validate Formulae`,
-`Stale Issues`, and `actionlint`. The structured per-run summary lines
+`Stale Issues`, `actionlint`, and `Startup Failure Patrol` (the patrol's
+own ordinary failures are visible to a `workflow_run` arm, unlike the
+`startup_failure` runs it patrols, so a dead patrol is not silent). The
+structured per-run summary lines
 described below are now applied for all three of `brew-ci.yml`, `fuzz.yml`,
 and `validate-formulae.yml` (see [#479](https://github.com/kubestellar/homebrew-tap/pull/479)).
 `validate-formulae.yml` gained its own `schedule:` trigger (closing
 [#508](https://github.com/kubestellar/homebrew-tap/issues/508)), and
 `actionlint.yml`'s weekly `schedule:` run gained alert coverage (closing
 [#549](https://github.com/kubestellar/homebrew-tap/issues/549) via
-[#551](https://github.com/kubestellar/homebrew-tap/pull/551)), so all seven
+[#551](https://github.com/kubestellar/homebrew-tap/pull/551)), and the
+daily [`startup-failure-patrol.yml`](../.github/workflows/startup-failure-patrol.yml)
+joined the watch list when it landed, so all eight
 watched workflows now run on a schedule or `main`-branch push and are
 covered by the alert.
 
@@ -301,11 +306,19 @@ for all three formulae, on macOS and Linux, amd64 and arm64.
   and its wiring landed in
   [#807](https://github.com/kubestellar/homebrew-tap/pull/807) and
   [#812](https://github.com/kubestellar/homebrew-tap/pull/812).
-- **Alert-coverage gap, recorded deliberately:** correlated
+- **Alert-coverage gap for `pull_request_target` `startup_failure` bursts
+  (was unalerted; now patrolled):** correlated
   `pull_request_target` `startup_failure` bursts (all four such workflows
   failing with zero jobs, zero check runs and 404 logs on one PR event,
   while every `pull_request`-triggered workflow on the same head SHA stays
-  green) are **not alerted on**, and are intentionally left that way. First
+  green) were **not alerted on** from first observation until the
+  scheduled Actions-API patrol landed
+  ([`startup-failure-patrol.yml`](../.github/workflows/startup-failure-patrol.yml),
+  which files a deduplicated `workflow-failure` issue from a daily
+  26-hour-lookback query of the Actions API). The patrol is detection
+  only; classification still follows the runbook's response ladder
+  (verify the signature, corroborate against siblings, no workflow churn
+  on an externally correlated burst). First
   observed in this repository on 2026-12-04 06:43:51 UTC on
   PR [#807](https://github.com/kubestellar/homebrew-tap/pull/807)'s head;
   the event did not stay a short transient — **every** `pull_request_target`
@@ -333,7 +346,15 @@ for all three formulae, on macOS and Linux, amd64 and arm64.
   can never observe these runs (GitHub does not start the downstream run for
   a `startup_failure` source), so the only viable detector is a scheduled
   Actions-API patrol, which lives under `.github/workflows/` and needs a
-  workflows-capable lane or maintainer to land.
+  workflows-capable lane or maintainer to land. That patrol has since
+  landed as
+  [`startup-failure-patrol.yml`](../.github/workflows/startup-failure-patrol.yml)
+  (daily 08:13 UTC, 26-hour lookback, deduplicated `workflow-failure`
+  issue), so the gap entry above records the pre-patrol state and the
+  constraint that ruled out the `workflow_run`-arm alternative; the
+  patrol's query, window filter and body rendering are regression-tested
+  in `scripts/startup_failure_patrol.sh`
+  (`scripts/test_startup_failure_patrol.sh`).
 
 ## Recommendations (no backend configured)
 

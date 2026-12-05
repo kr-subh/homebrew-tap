@@ -34,6 +34,7 @@ on:
       - "Validate Formulae"
       - "Stale Issues"
       - "actionlint"
+      - "Startup Failure Patrol"
     types:
       - completed
 

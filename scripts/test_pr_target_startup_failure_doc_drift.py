@@ -13,8 +13,13 @@ alert that does *not* cover it:
    the trigger changes the burst signature the section describes.
 2. ``scheduled-workflow-failure-issue.yml`` still gates on
    ``conclusion == 'failure'`` only and still watches none of the four,
-   which is the factual basis of the section's "Not covered by any
-   alert" claim (and of the SLO doc's matching gap entry).
+   which is the factual basis of the section's patrol-not-arm claim (the
+   alert workflow's arm can never see this class; the detector is the
+   separately landed ``startup-failure-patrol.yml``). The patrol workflow
+   itself must exist, run on a ``schedule:`` trigger, and invoke
+   ``scripts/startup_failure_patrol.sh``, the tested half of the
+   detector, so a deleted or unwired patrol fails here rather than
+   silently reopening the pre-patrol blindness.
 3. The section heading and the links that point at it from
    ``docs/slo.md``, ``README.md`` and the runbook's own header/Notes
    lines stay in sync — the anchor is cross-referenced from four places,
@@ -76,6 +81,9 @@ PR_TARGET_WORKFLOW_FILES = (
 # `pull_request_target:` at exactly two spaces of indentation = a trigger
 # key under `on:`, not a nested `types:` entry.
 _PR_TARGET_TRIGGER_RE = re.compile(r"^  pull_request_target:", re.MULTILINE)
+# `  schedule:` at the same trigger-key indentation (used to assert the
+# patrol workflow keeps a schedule trigger).
+_SCHEDULE_TRIGGER_RE = re.compile(r"^  schedule:", re.MULTILINE)
 
 # The recurrence record for the 2026-12-04 event. The observed-instance
 # table alone describes only the first hour (five runs on one branch);
@@ -177,14 +185,67 @@ class PrTargetStartupFailureDocDriftTests(unittest.TestCase):
     # 2. The "not covered by any alert" claim stays true.
     # ------------------------------------------------------------------
     def test_alert_gate_still_excludes_startup_failure(self):
+        # The arm constraint (console-kb#3980) is why the patrol exists:
+        # the alert workflow's workflow_run gate can never observe a
+        # startup_failure source run. If this gate ever admits
+        # startup_failure, the arm-provably-cannot-fire reasoning in the
+        # runbook and docs/slo.md is stale and must be re-derived.
         self.assertIn(
             "github.event.workflow_run.conclusion == 'failure'",
             self.alert_text,
             "scheduled-workflow-failure-issue.yml no longer gates on "
             "conclusion == 'failure' only — if it now admits "
-            "startup_failure, the incident-class section's and "
-            "docs/slo.md's not-covered claims are stale and must be "
-            "updated in the same change",
+            "startup_failure, the arm-cannot-fire constraint the "
+            "patrol exists for has been overturned and the runbook "
+            "must be re-derived in the same change",
+        )
+
+    def test_patrol_workflow_exists(self):
+        # The detector the response ladder proposes. Deleting it (or
+        # renaming the file) reopens the pre-patrol blindness the
+        # incident-class section records; the runbook, docs/slo.md and
+        # README all say it landed.
+        self.assertTrue(
+            (WORKFLOWS_DIR / "startup-failure-patrol.yml").is_file(),
+            "startup-failure-patrol.yml does not exist: the "
+            "incident-class section, docs/slo.md and README.md all "
+            "record the patrol as landed; deleting it silently "
+            "reopens the unalerted gap they describe",
+        )
+
+    def test_patrol_workflow_is_scheduled(self):
+        patrol_text = (WORKFLOWS_DIR / "startup-failure-patrol.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertRegex(
+            patrol_text,
+            _SCHEDULE_TRIGGER_RE,
+            "startup-failure-patrol.yml no longer carries a schedule: "
+            "trigger; a workflow_dispatch-only patrol never runs on "
+            "its own and the burst class is unalerted again",
+        )
+
+    def test_patrol_workflow_invokes_the_tested_script(self):
+        patrol_text = (WORKFLOWS_DIR / "startup-failure-patrol.yml").read_text(
+            encoding="utf-8"
+        )
+        for mode in ("list-runs", "patrol-body"):
+            with self.subTest(mode=mode):
+                self.assertIn(
+                    f"scripts/startup_failure_patrol.sh {mode}",
+                    patrol_text,
+                    f"scripts/startup_failure_patrol.sh {mode} is no "
+                    "longer invoked by startup-failure-patrol.yml: the "
+                    "workflow is drifting away from its regression-"
+                    "tested half (scripts/test_startup_failure_patrol.sh)",
+                )
+
+    def test_patrol_regression_test_exists(self):
+        self.assertTrue(
+            (REPO_ROOT / "scripts" / "test_startup_failure_patrol.sh").is_file(),
+            "scripts/test_startup_failure_patrol.sh does not exist: "
+            "the patrol's query, lookback filter and body rendering "
+            "have lost their regression coverage",
         )
 
     def test_alert_watch_list_has_no_pr_target_workflow(self):
