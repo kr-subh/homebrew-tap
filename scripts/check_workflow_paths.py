@@ -11,13 +11,25 @@ workflow depends on and fails if any of them would not re-trigger it:
 * top-level config files it names (``.coveragerc``, ``requirements-dev.txt``,
   ``jscpd-baseline.json``, …);
 * one level of transitive dependencies: ``lib_*.sh`` sourced by a referenced
-  shell script, and local ``scripts/*.py`` modules imported by a referenced
-  Python script.
+  shell script, local ``scripts/*.py`` modules imported by a referenced
+  Python script, ``scripts/*.py`` helpers a referenced shell script shells
+  out to, and sibling ``scripts/*.mjs`` modules a referenced ``.mjs``
+  imports.
 
 A PR that edits only a delegated helper script must still run the CI that
 exercises it (kubestellar/homebrew-tap#539, #566, #790). No third-party YAML
 parser is needed: the extraction is line-based and deliberately conservative
 (a token only counts when it names a file that exists in the checkout).
+
+The two cross-language edge classes were added in kubestellar/homebrew-tap#830,
+after the gate reported "OK" while two real trigger gaps were live on ``main``:
+``brew-ci.yml`` ran ``verify_release_artifacts.sh``, whose shell-out
+``"$PYTHON" "$REPO_ROOT/scripts/formula_parser.py" --triples`` was invisible
+to the gate (so a PR touching only ``formula_parser.py`` skipped Homebrew CI's
+artifact verification), and ``validate-formulae.yml`` ran
+``jscpd-ratchet.mjs``, whose ``import … from './lib_emit_summary.mjs'`` was
+equally invisible. Same regression class as #539/#566/#790, resurfacing
+through dependency classes the gate did not model.
 
 Usage: ``python3 scripts/check_workflow_paths.py [--root DIR]``
 """
@@ -45,6 +57,22 @@ ROOT_FILE_RE = re.compile(
 COMMENT_RE = re.compile(r"(^|\s)#.*$", re.M)
 LIB_SOURCE_RE = re.compile(r"\b(lib_\w+\.sh)\b")
 PY_IMPORT_RE = re.compile(r"^\s*(?:from\s+(\w+)\s+import|import\s+(\w+))", re.M)
+# A `scripts/…py` token a shell script executes. REPO_PATH_RE cannot be
+# reused here: its `(?<![\w/.-])` lookbehind keeps workflow-body prose
+# honest, but the live instance of this edge spells the path as
+# `"$REPO_ROOT/scripts/formula_parser.py"` (#830), where the `/` before
+# `scripts` fails that lookbehind. This pattern only rejects glued tokens
+# (`fooscripts/x.py`); comment lines are stripped before the scan and a
+# candidate only counts when it exists in the checkout, so prose in a
+# stripped comment or a path to a missing file cannot create an edge.
+SH_PY_PATH_RE = re.compile(r"(?<![\w-])(?:\./)?(scripts/[\w./-]+\.py)\b")
+# `import … from '…'` / `require('…')` specifiers in a scripts/*.mjs file.
+# Only relative `.mjs` specifiers are captured; `node:*` builtins and
+# package names never end in `.mjs`, so the existence filter in
+# transitive_deps() is what rejects the rest.
+MJS_SPECIFIER_RE = re.compile(
+    r"""(?:\bfrom\s+|\brequire\s*\(\s*)['"]([^'"]+\.mjs)['"]"""
+)
 
 
 def glob_to_regex(pattern: str) -> re.Pattern[str]:
@@ -126,15 +154,48 @@ def _existing(root: Path, candidates: set[str]) -> set[str]:
     return found
 
 
+def _mjs_import_deps(rel: str, specifiers: set[str]) -> set[str]:
+    """Resolve ``.mjs`` import specifiers to repo-relative ``scripts/`` paths.
+
+    ``'./x.mjs'``, ``'../x.mjs'`` and bare ``'x.mjs'`` specifiers resolve
+    relative to the importing file's directory; only paths that normalize to
+    something under ``scripts/`` are kept (an ``.mjs`` outside ``scripts/``
+    cannot be a gate target anyway, and a specifier that escapes the repo
+    root normalizes to a ``../`` path that is dropped here). Node builtins
+    never match MJS_SPECIFIER_RE (only ``.mjs``-suffixed specifiers are
+    collected), and anything that does not exist in the checkout is dropped
+    by the caller.
+    """
+    base = os.path.dirname(rel)
+    deps: set[str] = set()
+    for spec in specifiers:
+        # Pure string arithmetic (normpath), never a real-path resolve: the
+        # caller owns the "only counts when it exists" rule.
+        resolved = os.path.normpath(os.path.join(base, spec))
+        if resolved.startswith(SCRIPTS_DIR + "/"):
+            deps.add(resolved)
+    return deps
+
+
 def transitive_deps(root: Path, rel: str) -> set[str]:
     """Direct helpers a referenced script pulls in (one level only)."""
     deps: set[str] = set()
     body = (root / rel).read_text(encoding="utf-8", errors="replace")
     if rel.endswith(".sh"):
         deps.update(f"{SCRIPTS_DIR}/{name}" for name in LIB_SOURCE_RE.findall(body))
+        # A shell-out like `"$PYTHON" "$REPO_ROOT/scripts/x.py"` (#830).
+        # Comment lines must not count (a `# ... scripts/foo.py` mention in
+        # prose is not a shell-out), so strip them the same way the
+        # workflow-body scan in referenced_files() does.
+        code = COMMENT_RE.sub(r"\1", body)
+        deps.update(SH_PY_PATH_RE.findall(code))
     elif rel.endswith(".py"):
         for a, b in PY_IMPORT_RE.findall(body):
             deps.add(f"{SCRIPTS_DIR}/{a or b}.py")
+    elif rel.endswith(".mjs"):
+        # `import ... from './x.mjs'` / `require('./x.mjs')` (#830): resolve
+        # the specifier against the importing file's directory.
+        deps |= _mjs_import_deps(rel, set(MJS_SPECIFIER_RE.findall(body)))
     return {d for d in deps if (root / d).is_file() and d != rel}
 
 
