@@ -15,12 +15,23 @@
 #
 # Guards:
 #   list-runs:
-#     1. calls `gh api repos/<REPOSITORY>/actions/runs?status=startup_failure&per_page=100`
+#     1. calls `gh api repos/<REPOSITORY>/actions/runs?status=startup_failure&created=<since>..*`
 #        with a jq filter that selects `.event == "pull_request_target"`
 #        - dropping either the status filter or the event filter would
 #        widen or narrow the burst class the patrol reports;
 #     2. filters results to the LOOKBACK_HOURS window (old runs are
-#        dropped, fresh runs are kept);
+#        dropped, fresh runs are kept) both server-side (created=..*) and
+#        in the second-pass loop;
+#     2b. paginates past the 100-run page cap (#846): a burst larger
+#        than one page must be reported in full (the 2026-12-04/05 burst
+#        put 107 in-window runs in this repository), and a short page
+#        stops pagination. The stop condition must compare the page's
+#        RAW run count (emitted as a leading `# page_runs <n>` line by
+#        the jq projection, then stripped from stdout) against per_page,
+#        not the event-filtered line count: a full page mixing
+#        non-pull_request_target startup_failure runs in must still
+#        page on, and the marker line must never reach the workflow's
+#        run_count grep;
 #     3. prints one TSV line per run: id, workflow name, created_at,
 #        head_branch;
 #     4. an empty window prints nothing and exits 0 (a clean window is
@@ -44,8 +55,29 @@
 #        and cannot break out of the inline-code span, split the table
 #        row, or plant live link syntax in the auto-filed issue; a
 #        benign branch name renders unchanged.
+#   patrol-summary:
+#    11. a clean window emits exactly one
+#        PATROL_SUMMARY: {status,run_count,lookback_hours,action} line
+#        and exits 0 - the patrol's own outcome record, without which a
+#        green patrol run leaves nothing grep-able behind;
+#    12. a burst keeps the detected run count and the workflow's
+#        action (issue/comment) in the record;
+#    13. a failed query emits run_count "unknown" (never a clean
+#        zero) and exits 1, so a dead query cannot read as a clean
+#        window;
+#    14. an unexpected status value exits 1 after still emitting the
+#        record;
+#    15. missing PATROL_STATUS / RUN_COUNT exits 1 with the
+#        required-env-var message;
+#    16. the $GITHUB_STEP_SUMMARY table is appended when that variable
+#        is set (✅ pass icon on the status cell, per
+#        lib_emit_summary.sh's shared icon convention);
+#    17. the other two modes stay stdout-only unchanged - the summary
+#        line must never leak into list-runs (whose output the workflow
+#        captures in a command substitution and greps for the run
+#        count) or patrol-body (whose stdout becomes the issue body).
 #   error contract:
-#    10. an unknown or missing mode exits 1 with the expected message.
+#    18. an unknown or missing mode exits 1 with the expected message.
 #
 # Usage: scripts/test_startup_failure_patrol.sh
 # Exit status: 0 if all assertions pass, 1 otherwise.
@@ -87,7 +119,13 @@ STUB
 stub_query="$work_dir/stub_query"
 # Two fresh runs (relative to any date the test runs at, via a very
 # large lookback) and one old run (lookback 0 excludes everything).
-make_stub_gh "$stub_query" "111	PR Verifier	2026-12-05T02:01:12Z	branch-a
+# The leading `# page_runs 3` line mirrors the first line the real
+# `gh api --jq` emits (the page's raw run count, before the
+# pull_request_target filter): list-runs must consume it for its stop
+# condition and strip it from stdout, where the workflow greps for the
+# run count.
+make_stub_gh "$stub_query" "# page_runs 3
+111	PR Verifier	2026-12-05T02:01:12Z	branch-a
 112	Greetings	2026-12-05T02:01:11Z	branch-a
 113	AI Fix with Copilot	2026-10-01T00:00:00Z	branch-old
 " 0
@@ -99,13 +137,20 @@ assert_contains "list-runs fresh run kept" "$output" \
   $'111\tPR Verifier\t2026-12-05T02:01:12Z\tbranch-a'
 assert_contains "list-runs second run kept" "$output" \
   $'112\tGreetings\t2026-12-05T02:01:11Z\tbranch-a'
+assert_not_contains "list-runs strips page-count marker" "$output" \
+  "# page_runs"
 
 argv="$(cat "$stub_query/gh.argv")"
+# The endpoint must keep the status filter and the page size; the
+# created= window parameter and page numbering are asserted by the
+# pagination cases below (#846).
 assert_contains "list-runs argv api endpoint" "$argv" \
-  "repos/kubestellar/homebrew-tap/actions/runs?status=startup_failure&per_page=100"
+  "repos/kubestellar/homebrew-tap/actions/runs?status=startup_failure&created="
+assert_contains "list-runs argv keeps page size" "$argv" "per_page=100"
 assert_contains "list-runs argv event filter" "$argv" \
   'select(.event == "pull_request_target")'
 assert_contains "list-runs argv tsv projection" "$argv" '@tsv'
+assert_contains "list-runs argv emits page run count" "$argv" '# page_runs'
 
 # --- list-runs: lookback filter drops old runs ---
 output=$(GH="$stub_query/gh" REPOSITORY="kubestellar/homebrew-tap" \
@@ -113,6 +158,179 @@ output=$(GH="$stub_query/gh" REPOSITORY="kubestellar/homebrew-tap" \
 code=$?
 assert_exit_code "list-runs lookback-0 exit" 0 "$code"
 assert_not_contains "list-runs lookback-0 drops old" "$output" "branch-old"
+
+
+# --- list-runs: pagination concatenates pages past the 100-run cap ---
+# The 2026-12-04/05 burst produced 107 in-window pull_request_target
+# startup_failure runs in this repository; a single per_page=100 page
+# silently truncates the window (#846). A stubbed gh serving two pages
+# (a full page of 100, then a partial page of 7) must yield all 107
+# runs: the burst report's count and its oldest runs (which establish
+# burst duration) both come from the tail of the window.
+make_page_stub_gh() {
+  # make_page_stub_gh <dir> <page1_tsv_file> [<page2_tsv_file> ...]
+  # Serves <page1_tsv_file> for the first gh api call, <page2_tsv_file>
+  # for the second (page=2), and so on for each further page file
+  # given, recording each argv to $dir/gh.argv.<n>. Calls beyond the
+  # last page file fail the stub so a runaway loop is caught rather
+  # than silently served empty pages.
+  local dir="$1"
+  shift
+  mkdir -p "$dir"
+  {
+    printf '#!/usr/bin/env bash\n'
+    # dir and the page list are the only generated parts; the quoted
+    # heredoc below needs no escaping because it reads them at run
+    # time rather than expanding them at generation time.
+    printf "dir='%s'\n" "$dir"
+    printf 'pages=('
+    printf " '%s'" "$@"
+    printf ')\n'
+    cat <<'STUB'
+printf '%s\n' "$*" > "$dir/gh.argv.$(ls "$dir" | grep -c '^gh\.argv\.' | xargs -I{} expr {} + 1)"
+if [ "$1" != "api" ]; then
+  echo "unexpected gh invocation: $*" >&2
+  exit 99
+fi
+calls=$(ls "$dir" | grep -c '^gh\.argv\.' || true)
+if [ "$calls" -ge 1 ] && [ "$calls" -le "${#pages[@]}" ]; then
+  cat "${pages[$((calls - 1))]}"
+  exit 0
+fi
+echo "unexpected extra gh api call #${calls}: $*" >&2
+exit 99
+STUB
+  } > "$dir/gh"
+  chmod +x "$dir/gh"
+}
+
+stub_pages="$work_dir/stub_pages"
+mkdir -p "$stub_pages"
+# 100 runs on page 1 (ids 1..100), 7 on page 2 (ids 101..107), all
+# fresh relative to the huge lookback the test passes. Each page's
+# leading `# page_runs <n>` marker carries the page's raw run count
+# (what the real --jq emits first), so page 1 reads as full and page 2
+# as partial.
+{
+  printf '# page_runs 100\n'
+  for i in $(seq 1 100); do
+    printf '%s\tPR Verifier\t2026-12-05T02:00:00Z\tbranch-a\n' "$i"
+  done
+} > "$stub_pages/page1.tsv"
+{
+  printf '# page_runs 7\n'
+  for i in $(seq 101 107); do
+    printf '%s\tGreetings\t2026-12-04T13:00:00Z\tbranch-b\n' "$i"
+  done
+} > "$stub_pages/page2.tsv"
+make_page_stub_gh "$stub_pages" "$stub_pages/page1.tsv" "$stub_pages/page2.tsv"
+output=$(GH="$stub_pages/gh" REPOSITORY="kubestellar/homebrew-tap" \
+  LOOKBACK_HOURS=20000 "$SCRIPT" list-runs 2>&1)
+code=$?
+assert_exit_code "list-runs pagination exit" 0 "$code"
+assert_contains "list-runs pagination keeps page-1 tail" "$output" \
+  $'100\tPR Verifier\t2026-12-05T02:00:00Z\tbranch-a'
+assert_contains "list-runs pagination keeps page-2 head" "$output" \
+  $'101\tGreetings\t2026-12-04T13:00:00Z\tbranch-b'
+assert_contains "list-runs pagination keeps page-2 tail" "$output" \
+  $'107\tGreetings\t2026-12-04T13:00:00Z\tbranch-b'
+assert_not_contains "list-runs pagination strips marker" "$output" \
+  "# page_runs"
+run_total="$(printf '%s\n' "$output" | grep -c . || true)"
+if [ "$run_total" -ne 107 ]; then
+  fail "list-runs pagination total count" \
+    "expected 107 runs across both pages, got $run_total (the patrol is capped at one page of 100 - #846)"
+fi
+
+# page=2 must have been requested (the pagination contract itself)
+second_argv="$(cat "$stub_pages/gh.argv.2")"
+assert_contains "list-runs pagination requests page 2" "$second_argv" "page=2"
+# the first page request must carry the server-side window filter so
+# page 1 is bounded to the lookback by the API rather than by luck of
+# newest-first ordering (#846): a created=<timestamp>..* parameter.
+first_argv="$(cat "$stub_pages/gh.argv.1")"
+assert_contains "list-runs first page carries created filter" "$first_argv" "created="
+assert_contains "list-runs created filter is open-ended" "$first_argv" "..*"
+
+# --- list-runs: a partial first page stops pagination (no page=2) ---
+stub_partial="$work_dir/stub_partial"
+mkdir -p "$stub_partial"
+printf '# page_runs 1\n111\tPR Verifier\t2026-12-05T02:01:12Z\tbranch-a\n' > "$stub_partial/page1.tsv"
+: > "$stub_partial/page2.tsv"
+make_page_stub_gh "$stub_partial" "$stub_partial/page1.tsv" "$stub_partial/page2.tsv"
+output=$(GH="$stub_partial/gh" REPOSITORY="kubestellar/homebrew-tap" \
+  LOOKBACK_HOURS=20000 "$SCRIPT" list-runs 2>&1)
+code=$?
+assert_exit_code "list-runs partial-page exit" 0 "$code"
+assert_contains "list-runs partial-page keeps run" "$output" \
+  $'111\tPR Verifier\t2026-12-05T02:01:12Z\tbranch-a'
+if [ -e "$stub_partial/gh.argv.2" ]; then
+  fail "list-runs partial-page stops paginating" \
+    "a page with fewer than per_page results is the last page; a second gh api call was made anyway"
+fi
+
+# --- list-runs: a mixed-event full page keeps paginating ---
+# The stop condition must compare the page's RAW run count (all
+# startup_failure runs the API returned, before the pull_request_target
+# filter) against per_page, not the filtered TSV line count: a full
+# page whose 100 raw runs include non-PR-triggered ones (schedule,
+# push) drops below 100 after the jq event filter, and comparing the
+# filtered count reads it as partial and silently re-truncates the
+# window #846 opened up, oldest runs first. During the org-wide burst,
+# mixed-event pages are the expected case. The stub serves two full
+# raw pages (100 raw runs each, 80 pull_request_target each) and a
+# genuinely partial third page: the patrol must reach page 3 and
+# report all 167 in-window runs.
+stub_mixed="$work_dir/stub_mixed"
+mkdir -p "$stub_mixed"
+{
+  printf '# page_runs 100\n'
+  for i in $(seq 1 80); do
+    printf '%s\tPR Verifier\t2026-12-05T02:00:00Z\tbranch-a\n' "$i"
+  done
+} > "$stub_mixed/page1.tsv"
+{
+  printf '# page_runs 100\n'
+  for i in $(seq 81 160); do
+    printf '%s\tPR Verifier\t2026-12-05T01:30:00Z\tbranch-c\n' "$i"
+  done
+} > "$stub_mixed/page2.tsv"
+{
+  printf '# page_runs 20\n'
+  for i in $(seq 161 167); do
+    printf '%s\tGreetings\t2026-12-04T13:00:00Z\tbranch-b\n' "$i"
+  done
+} > "$stub_mixed/page3.tsv"
+# Three pages, so the two mixed-event full pages do not exhaust the
+# stub before the partial one: a stub that only served two pages
+# cannot distinguish "kept paginating" from "ran out of stub".
+make_page_stub_gh "$stub_mixed" "$stub_mixed/page1.tsv" \
+  "$stub_mixed/page2.tsv" "$stub_mixed/page3.tsv"
+output=$(GH="$stub_mixed/gh" REPOSITORY="kubestellar/homebrew-tap" \
+  LOOKBACK_HOURS=20000 "$SCRIPT" list-runs 2>&1)
+code=$?
+assert_exit_code "list-runs mixed-event exit" 0 "$code"
+assert_contains "list-runs mixed-event keeps page-1 tail" "$output" \
+  $'80\tPR Verifier\t2026-12-05T02:00:00Z\tbranch-a'
+assert_contains "list-runs mixed-event keeps page-2 head" "$output" \
+  $'81\tPR Verifier\t2026-12-05T01:30:00Z\tbranch-c'
+assert_contains "list-runs mixed-event keeps page-2 tail" "$output" \
+  $'160\tPR Verifier\t2026-12-05T01:30:00Z\tbranch-c'
+assert_contains "list-runs mixed-event keeps page-3 run" "$output" \
+  $'167\tGreetings\t2026-12-04T13:00:00Z\tbranch-b'
+mixed_total="$(printf '%s\n' "$output" | grep -c . || true)"
+if [ "$mixed_total" -ne 167 ]; then
+  fail "list-runs mixed-event total count" \
+    "expected 167 runs across three pages, got $mixed_total (a mixed-event full page reads as partial and stops pagination early - the #846 regression the reviewer flagged)"
+fi
+# page=3 must have been requested: the mixed-event full pages must not
+# stop pagination at page 1 or 2.
+if [ ! -e "$stub_mixed/gh.argv.3" ]; then
+  fail "list-runs mixed-event requests page 3" \
+    "a full page whose raw count is per_page must page on even when its event-filtered count is below per_page; page 3 was never requested"
+fi
+third_argv="$(cat "$stub_mixed/gh.argv.3")"
+assert_contains "list-runs mixed-event page-3 argv" "$third_argv" "page=3"
 
 # --- list-runs: clean window is exit 0 with empty stdout ---
 stub_empty="$work_dir/stub_empty"
@@ -218,6 +436,112 @@ code=$?
 assert_exit_code "patrol-body missing env exit" 1 "$code"
 assert_contains "patrol-body missing env message" "$output" \
   'missing required env var REPOSITORY'
+
+# --- patrol-summary: clean window record ---
+# The patrol's own outcome record (the every-sibling-emits-one
+# convention of fuzz_summary.sh / brew_ci_summary.sh /
+# unittest_summary.sh / jscpd-ratchet.mjs). A green patrol run with no
+# record is the exact blind spot this mode closes: nothing else in the
+# job log states the window was queried and found clean.
+output=$(REPOSITORY="kubestellar/homebrew-tap" \
+  PATROL_STATUS="pass" RUN_COUNT="0" PATROL_ACTION="none" \
+  "$SCRIPT" patrol-summary 2>&1)
+code=$?
+assert_exit_code "patrol-summary clean exit" 0 "$code"
+assert_contains "patrol-summary clean line" "$output" \
+  'PATROL_SUMMARY: {"status":"pass","run_count":"0","lookback_hours":26,"action":"none"}'
+line_count=$(printf '%s\n' "$output" | grep -c .)
+if [ "$line_count" != "1" ]; then
+  echo "FAIL: patrol-summary clean single line (got $line_count lines)"
+  fail_count=$((fail_count + 1))
+fi
+
+# --- patrol-summary: burst record keeps the detected count and action ---
+output=$(REPOSITORY="kubestellar/homebrew-tap" \
+  PATROL_STATUS="burst" RUN_COUNT="3" PATROL_ACTION="comment" \
+  LOOKBACK_HOURS="26" "$SCRIPT" patrol-summary 2>&1)
+code=$?
+assert_exit_code "patrol-summary burst exit" 0 "$code"
+assert_contains "patrol-summary burst line" "$output" \
+  'PATROL_SUMMARY: {"status":"burst","run_count":"3","lookback_hours":26,"action":"comment"}'
+
+# --- patrol-summary: lookback window override is carried through ---
+output=$(REPOSITORY="kubestellar/homebrew-tap" \
+  PATROL_STATUS="pass" RUN_COUNT="0" LOOKBACK_HOURS="52" \
+  "$SCRIPT" patrol-summary 2>&1)
+code=$?
+assert_exit_code "patrol-summary lookback exit" 0 "$code"
+assert_contains "patrol-summary lookback carried" "$output" \
+  '"lookback_hours":52'
+
+# --- patrol-summary: query error is exit 1, run_count never a clean zero ---
+# A failed Actions-API query must not read as a clean window: the
+# record still appears (grep-able) but carries run_count "unknown" and
+# the step exits 1 so the job conclusion surfaces the failure.
+output=$(REPOSITORY="kubestellar/homebrew-tap" \
+  PATROL_STATUS="query_error" RUN_COUNT="unknown" \
+  PATROL_ACTION="skipped" "$SCRIPT" patrol-summary 2>&1)
+code=$?
+assert_exit_code "patrol-summary query-error exit" 1 "$code"
+assert_contains "patrol-summary query-error line" "$output" \
+  'PATROL_SUMMARY: {"status":"query_error","run_count":"unknown","lookback_hours":26,"action":"skipped"}'
+
+# --- patrol-summary: an unexpected status value is exit 1 ---
+output=$(REPOSITORY="kubestellar/homebrew-tap" \
+  PATROL_STATUS="bogus" RUN_COUNT="1" "$SCRIPT" patrol-summary 2>&1)
+code=$?
+assert_exit_code "patrol-summary bogus-status exit" 1 "$code"
+assert_contains "patrol-summary bogus-status line" "$output" \
+  'PATROL_SUMMARY: {"status":"bogus"'
+
+# --- patrol-summary: missing required env vars ---
+output=$(REPOSITORY="kubestellar/homebrew-tap" RUN_COUNT="0" \
+  "$SCRIPT" patrol-summary 2>&1)
+code=$?
+assert_exit_code "patrol-summary missing status exit" 1 "$code"
+assert_contains "patrol-summary missing status message" "$output" \
+  'missing required env var PATROL_STATUS'
+
+output=$(REPOSITORY="kubestellar/homebrew-tap" PATROL_STATUS="pass" \
+  "$SCRIPT" patrol-summary 2>&1)
+code=$?
+assert_exit_code "patrol-summary missing count exit" 1 "$code"
+assert_contains "patrol-summary missing count message" "$output" \
+  'missing required env var RUN_COUNT'
+
+# --- patrol-summary: $GITHUB_STEP_SUMMARY table appended when set ---
+summary_file="$work_dir/step-summary.md"
+: > "$summary_file"
+output=$(REPOSITORY="kubestellar/homebrew-tap" \
+  PATROL_STATUS="pass" RUN_COUNT="0" PATROL_ACTION="none" \
+  GITHUB_STEP_SUMMARY="$summary_file" \
+  "$SCRIPT" patrol-summary 2>&1)
+code=$?
+assert_exit_code "patrol-summary step-table exit" 0 "$code"
+step_table="$(cat "$summary_file")"
+assert_contains "patrol-summary step-table heading" "$step_table" \
+  '### Patrol summary'
+assert_contains "patrol-summary step-table status cell" "$step_table" \
+  '| ✅ pass | 0 | 26 | none |'
+
+# --- patrol-summary: list-runs/patrol-body stay stdout-only unchanged ---
+# The summary mode must not leak into the other modes' stdout: the
+# workflow captures list-runs output in a command substitution and
+# greps it for the run count, so an extra line there would corrupt
+# run_count and the TSV fed to patrol-body.
+stub_clean="$work_dir/stub_clean"
+make_stub_gh "$stub_clean" "" 0
+output=$(GH="$stub_clean/gh" REPOSITORY="kubestellar/homebrew-tap" \
+  "$SCRIPT" list-runs 2>&1)
+code=$?
+assert_exit_code "list-runs no-summary-leak exit" 0 "$code"
+assert_not_contains "list-runs no-summary-leak" "$output" "PATROL_SUMMARY"
+
+output=$(printf '' | REPOSITORY="kubestellar/homebrew-tap" \
+  "$SCRIPT" patrol-body 2>&1)
+code=$?
+assert_exit_code "patrol-body no-summary-leak exit" 0 "$code"
+assert_not_contains "patrol-body no-summary-leak" "$output" "PATROL_SUMMARY"
 
 # --- error contract: unknown mode and no mode ---
 output=$("$SCRIPT" bogus-mode 2>&1)
