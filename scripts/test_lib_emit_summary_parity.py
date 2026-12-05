@@ -43,8 +43,22 @@ NODE_LIB = SCRIPTS_DIR / "lib_emit_summary.mjs"
 
 # (prefix, ordered fields) — mirrors the hazards the bash/Python parity
 # suite covers (scripts/test_emit_summary_parity.py), plus the real
-# JSCPD_RATCHET_SUMMARY record shape and Node-specific typing hazards
-# (negative zero, large integers Node would render in exponent form).
+# JSCPD_RATCHET_SUMMARY record shape and Node-specific typing hazards.
+#
+# The number-hazard row is the one this suite once claimed to cover
+# while omitting it (its comment named "negative zero, large integers
+# Node would render in exponent form" but no CASES entry carried any):
+# JSON.parse collapses 3.0 and 3 to one JS number, so the row is built
+# only from values whose repr differs between the languages —
+# exponent-form magnitudes (1e21 and up, 1e-7 and down, subnormals) and
+# negative zero. Byte-identity on those is exactly the contract's
+# "fixed-point decimal form" rule: the bash owner would type-infer a
+# bare exponent token as a string. Positional-integral floats (3.0,
+# 1e20, 1.5e16 — integral values < 1e21 whose JS String() is already
+# positional) cannot be expressed through the json.dumps/JSON.parse
+# channel this harness feeds the Node side, so the int/float rendering
+# distinction for them is owned by scripts/test_lib_emit_summary.py's
+# json_value() suite on the Python side and left out here on purpose.
 CASES = [
     ("JSCPD_RATCHET_SUMMARY", {"status": "pass", "clones": 0, "baseline": 0, "jscpd_version": "5.4.2"}),
     ("JSCPD_RATCHET_SUMMARY", {"status": "fail", "clones": 8, "baseline": 5, "jscpd_version": "5.4.2"}),
@@ -53,6 +67,7 @@ CASES = [
     ("BREW_CI_SUMMARY", {"status": "success", "os": "macos-14", "formula_count": 4, "installed_count": 4}),
     ("BREW_AUDIT_SUMMARY", {"status": "fail", "formula_count": 3, "warned_count": 1, "failed_formula": "kc-agent"}),
     ("T", {"forced": "123", "also": "null", "neg": -7, "dec": 2.5, "empty": ""}),
+    ("T", {"tiny": 1e-7, "negzero": -0.0, "huge": 1e21, "midhuge": 1.5e21, "subnormal": 5e-324}),
     ("T", {"k": 'quote" back\\slash', "ctl": "a\tb\nc\rd\be\ff\x01g\x7f", "uni": "héllo ✅"}),
 ]
 
