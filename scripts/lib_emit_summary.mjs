@@ -70,16 +70,57 @@ export function jsonEscape(text) {
   return out;
 }
 
+// Fixed-point decimal form for a finite number, matching the Python
+// owner's json_value() and the bash owner's number recognition (bash
+// only type-infers ^-?(0|[1-9][0-9]*)(\.[0-9]+)? as a number).
+// String() alone is not wire-safe for two classes:
+//   * exponent-form magnitudes (1e-7, 1e21): String() keeps the
+//     exponent, which the bash owner would type-infer as a *string*;
+//   * negative zero: String(-0) is '0', losing the '-0.0' the other
+//     owners render.
+// Both are expanded here with mantissa-digit arithmetic on String()'s
+// shortest round-tripping digits (the same digits the Python owner's
+// repr() provides), never a formatter that could re-introduce exponent
+// form.
+//
+// Deliberately NOT changed: integral values whose String() is already
+// positional (3, 5, -7) render bare, with no '.0'. JS has one number
+// type, so a bare '5' is indistinguishable from a float 5.0 at this
+// layer; the live Node caller (jscpd-ratchet.mjs) passes integer clone
+// counts whose pinned records say "clones":5, matching the int branch
+// of the Python owner and the bash owner's positional argv. Adding
+// '.0' unconditionally would byte-diverge every live record.
+function formatFixedPoint(value) {
+  if (!Number.isFinite(value)) {
+    throw new RangeError(`summary number values must be finite, not ${value}`);
+  }
+  if (Object.is(value, -0)) return '-0.0';
+  const repr = String(value);
+  if (/[eE]/.test(repr)) {
+    const match = repr.match(/^(-?)(\d+)(?:\.(\d+))?e([+-]\d+)$/);
+    if (!match) {
+      throw new RangeError(`summary number has no fixed-point form: ${repr}`);
+    }
+    const sign = match[1];
+    const digits = match[2] + (match[3] ?? '');
+    const point = match[2].length + Number(match[4]);
+    let body;
+    if (point <= 0) {
+      body = `0.${'0'.repeat(-point)}${digits}`;
+    } else if (point >= digits.length) {
+      body = `${digits}${'0'.repeat(point - digits.length)}.0`;
+    } else {
+      body = `${digits.slice(0, point)}.${digits.slice(point)}`;
+    }
+    return sign + body;
+  }
+  return repr;
+}
+
 export function jsonValue(value) {
   if (value === null) return 'null';
   if (typeof value === 'number') {
-    if (!Number.isFinite(value)) {
-      throw new RangeError(`summary number values must be finite, not ${value}`);
-    }
-    // Fixed-point decimal form: the bash owner only recognises
-    // ^-?(0|[1-9][0-9]*)(\.[0-9]+)? as a number, and String() would
-    // render 1e21 in scientific notation, which it would quote.
-    return String(value);
+    return formatFixedPoint(value);
   }
   if (typeof value === 'string') return `"${jsonEscape(value)}"`;
   throw new TypeError(

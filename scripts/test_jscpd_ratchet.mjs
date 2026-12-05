@@ -28,6 +28,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync, chmodSync, readFileSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
+import { jsonValue } from './lib_emit_summary.mjs';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 
@@ -247,4 +248,47 @@ test('appends the generic step-summary table when GITHUB_STEP_SUMMARY is set', (
     assert.match(contents, /\| Status \| Clones \| Baseline \| Jscpd version \|/);
     assert.match(contents, /\| ✅ pass \| 5 \| 5 \| 5\.4\.2 \|/);
   });
+});
+
+// Number-rendering unit tests for lib_emit_summary.mjs's jsonValue()
+// (the branch scripts/test_lib_emit_summary_parity.py cannot reach):
+// the parity harness feeds the Node side through json.dumps/JSON.parse,
+// which cannot carry NaN/Infinity at all, and collapses the int/float
+// distinction these tests pin. Exponent expansion and -0.0 sign
+// retention are additionally held byte-identical to the Python owner
+// by the parity suite's number-hazard row
+// (kubestellar/homebrew-tap#832).
+test('jsonValue expands exponent-form magnitudes to fixed-point decimals', () => {
+  // The bash owner only type-infers ^-?(0|[1-9][0-9]*)(\.[0-9]+)? as a
+  // number; a bare 1e-7 / 1e+21 token would be quoted as a string.
+  assert.equal(jsonValue(1e-7), '0.0000001');
+  assert.equal(jsonValue(1e21), '1000000000000000000000.0');
+  assert.equal(jsonValue(1.5e21), '1500000000000000000000.0');
+  assert.equal(jsonValue(-1e-7), '-0.0000001');
+});
+
+test('jsonValue keeps negative zero signed', () => {
+  // String(-0) is '0'; the bash/Python owners render -0.0.
+  assert.equal(jsonValue(-0), '-0.0');
+});
+
+test('jsonValue passes positional integral values through bare', () => {
+  // JS has one number type: a bare '5' matches the int branch of the
+  // Python owner and every live JSCPD_RATCHET_SUMMARY record's
+  // "clones":5. Adding '.0' here would byte-diverge those records.
+  assert.equal(jsonValue(5), '5');
+  assert.equal(jsonValue(0), '0');
+  assert.equal(jsonValue(-7), '-7');
+  assert.equal(jsonValue(2.5), '2.5');
+  // Integral magnitudes below JS's 1e21 exponent threshold keep their
+  // positional String() verbatim.
+  assert.equal(jsonValue(1e20), '100000000000000000000');
+});
+
+test('jsonValue rejects non-finite numbers with RangeError', () => {
+  // NaN/Infinity have no JSON literal; the Python owner raises
+  // ValueError for the same inputs.
+  assert.throws(() => jsonValue(Number.NaN), RangeError);
+  assert.throws(() => jsonValue(Number.POSITIVE_INFINITY), RangeError);
+  assert.throws(() => jsonValue(Number.NEGATIVE_INFINITY), RangeError);
 });
