@@ -47,6 +47,12 @@ jobs:
           # established; the prefix strip replaces the `sed -n 's/^.../p'`
           # shape because a pipeline would return sed's status (0) and
           # swallow the mode's exit 1 under `bash -e` without pipefail.
+          # Command substitution strips trailing newlines but keeps any
+          # other multi-line output, so the mode must keep gh's stderr
+          # (rate-limit/deprecation warnings on a successful query) off
+          # its stdout — it does, passing warnings through to this step's
+          # log instead, so `$COUNT` stays the one integer the `-gt 0`
+          # guard needs even when gh warns.
           COUNT=$(scripts/workflow_failure_notify.sh canary-run-count)
           COUNT=${COUNT#run_count=}
           echo "Alert workflow runs since $SINCE: $COUNT"
