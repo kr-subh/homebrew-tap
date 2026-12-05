@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# test_startup_failure_patrol.sh - regression tests for
+# scripts/startup_failure_patrol.sh, the tested half of
+# .github/workflows/startup-failure-patrol.yml.
+#
+# The patrol is the detector the Scheduled Workflow Failure Runbook's
+# response step 4 proposes for the correlated `pull_request_target`
+# `startup_failure` burst class (a `workflow_run` arm can never observe a
+# `startup_failure` source run - kubestellar/console-kb#3980 - so the
+# scheduled Actions-API patrol is the only viable detector). The query,
+# the lookback filter and the issue/comment body rendering must not
+# regress silently, because the patrol is the only alerting layer for
+# that class: a silent formatting or filtering regression would file a
+# wrong or empty burst report with nothing else to catch it.
+#
+# Guards:
+#   list-runs:
+#     1. calls `gh api repos/<REPOSITORY>/actions/runs?status=startup_failure&per_page=100`
+#        with a jq filter that selects `.event == "pull_request_target"`
+#        - dropping either the status filter or the event filter would
+#        widen or narrow the burst class the patrol reports;
+#     2. filters results to the LOOKBACK_HOURS window (old runs are
+#        dropped, fresh runs are kept);
+#     3. prints one TSV line per run: id, workflow name, created_at,
+#        head_branch;
+#     4. an empty window prints nothing and exits 0 (a clean window is
+#        not a failure);
+#     5. a failed `gh` query exits 1 with a diagnostic on stderr, so a
+#        dead patrol fails the job instead of reporting a false
+#        all-clear;
+#     6. missing REPOSITORY exits 1 with the required-env-var message.
+#   patrol-body:
+#     7. renders the detail table with the repository and the detected
+#        timestamp, the optional patrol-run URL, one row per input TSV
+#        line with a link to the run, the run/branch counts, and the
+#        runbook incident-class link - the context an on-call reader
+#        needs;
+#     8. empty input renders the counts as zero rather than a broken
+#        table;
+#     9. missing REPOSITORY exits 1 with the required-env-var message.
+#   error contract:
+#    10. an unknown or missing mode exits 1 with the expected message.
+#
+# Usage: scripts/test_startup_failure_patrol.sh
+# Exit status: 0 if all assertions pass, 1 otherwise.
+
+# shellcheck disable=SC2016  # literal backtick/markdown strings in single quotes, not variable expansion
+set -uo pipefail
+
+# shellcheck source=scripts/test_lib.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/test_lib.sh"
+
+REPO_ROOT="$(repo_root)"
+SCRIPT="$REPO_ROOT/scripts/startup_failure_patrol.sh"
+
+make_work_dir
+
+# make_stub_gh <dir> <tsv_or_empty> <exit_code>
+# Writes a fake `gh` on PATH that records its argv to $dir/gh.argv,
+# prints <tsv_or_empty> on stdout and exits <exit_code>. Only a `gh api`
+# invocation is expected; anything else is an error so a regression that
+# starts calling `gh` from an unexpected code path is caught here.
+make_stub_gh() {
+  local dir="$1" tsv="$2" exit_code="$3"
+  mkdir -p "$dir"
+  cat > "$dir/gh" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" > "$dir/gh.argv"
+if [ "\$1" != "api" ]; then
+  echo "unexpected gh invocation: \$*" >&2
+  exit 99
+fi
+printf '%s' "$tsv"
+exit $exit_code
+STUB
+  chmod +x "$dir/gh"
+}
+
+# --- list-runs: query shape ---
+stub_query="$work_dir/stub_query"
+# Two fresh runs (relative to any date the test runs at, via a very
+# large lookback) and one old run (lookback 0 excludes everything).
+make_stub_gh "$stub_query" "111	PR Verifier	2026-12-05T02:01:12Z	branch-a
+112	Greetings	2026-12-05T02:01:11Z	branch-a
+113	AI Fix with Copilot	2026-10-01T00:00:00Z	branch-old
+" 0
+output=$(GH="$stub_query/gh" REPOSITORY="kubestellar/homebrew-tap" \
+  LOOKBACK_HOURS=20000 "$SCRIPT" list-runs 2>&1)
+code=$?
+assert_exit_code "list-runs base exit" 0 "$code"
+assert_contains "list-runs fresh run kept" "$output" \
+  $'111\tPR Verifier\t2026-12-05T02:01:12Z\tbranch-a'
+assert_contains "list-runs second run kept" "$output" \
+  $'112\tGreetings\t2026-12-05T02:01:11Z\tbranch-a'
+
+argv="$(cat "$stub_query/gh.argv")"
+assert_contains "list-runs argv api endpoint" "$argv" \
+  "repos/kubestellar/homebrew-tap/actions/runs?status=startup_failure&per_page=100"
+assert_contains "list-runs argv event filter" "$argv" \
+  'select(.event == "pull_request_target")'
+assert_contains "list-runs argv tsv projection" "$argv" '@tsv'
+
+# --- list-runs: lookback filter drops old runs ---
+output=$(GH="$stub_query/gh" REPOSITORY="kubestellar/homebrew-tap" \
+  LOOKBACK_HOURS=0 "$SCRIPT" list-runs 2>&1)
+code=$?
+assert_exit_code "list-runs lookback-0 exit" 0 "$code"
+assert_not_contains "list-runs lookback-0 drops old" "$output" "branch-old"
+
+# --- list-runs: clean window is exit 0 with empty stdout ---
+stub_empty="$work_dir/stub_empty"
+make_stub_gh "$stub_empty" "" 0
+output=$(GH="$stub_empty/gh" REPOSITORY="kubestellar/homebrew-tap" \
+  "$SCRIPT" list-runs 2>&1)
+code=$?
+assert_exit_code "list-runs clean-window exit" 0 "$code"
+assert_not_contains "list-runs clean-window empty stdout" "$output" $'\t'
+
+# --- list-runs: malformed created_at line is skipped, not fatal ---
+stub_bad_date="$work_dir/stub_bad_date"
+make_stub_gh "$stub_bad_date" "111	PR Verifier	not-a-date	branch-a
+222	Greetings	2026-12-05T02:01:11Z	branch-b
+" 0
+output=$(GH="$stub_bad_date/gh" REPOSITORY="kubestellar/homebrew-tap" \
+  LOOKBACK_HOURS=20000 "$SCRIPT" list-runs 2>&1)
+code=$?
+assert_exit_code "list-runs bad-date exit" 0 "$code"
+assert_not_contains "list-runs bad-date skipped" "$output" "not-a-date"
+assert_contains "list-runs bad-date keeps parseable" "$output" \
+  $'222\tGreetings\t2026-12-05T02:01:11Z\tbranch-b'
+
+# --- list-runs: failed query is exit 1, never a false all-clear ---
+stub_fail="$work_dir/stub_fail"
+make_stub_gh "$stub_fail" "" 1
+output=$(GH="$stub_fail/gh" REPOSITORY="kubestellar/homebrew-tap" \
+  "$SCRIPT" list-runs 2>&1)
+code=$?
+assert_exit_code "list-runs failed-query exit" 1 "$code"
+assert_contains "list-runs failed-query diagnostic" "$output" \
+  "gh api failed for repo=kubestellar/homebrew-tap"
+
+# --- list-runs: missing REPOSITORY ---
+output=$("$SCRIPT" list-runs 2>&1)
+code=$?
+assert_exit_code "list-runs missing env exit" 1 "$code"
+assert_contains "list-runs missing env message" "$output" \
+  'missing required env var REPOSITORY'
+
+# --- patrol-body: base case with runs and a patrol URL ---
+input=$'111\tPR Verifier\t2026-12-05T02:01:12Z\tbranch-a\n112\tGreetings\t2026-12-05T02:01:11Z\tbranch-a\n113\tAI Fix with Copilot\t2026-12-05T01:30:58Z\tbranch-b\n'
+output=$(printf '%s\n' "$input" | NOW="2026-12-05 04:00 UTC" \
+  LOOKBACK_HOURS=26 REPOSITORY="kubestellar/homebrew-tap" \
+  PATROL_RUN_URL="https://github.com/kubestellar/homebrew-tap/actions/runs/999" \
+  "$SCRIPT" patrol-body 2>&1)
+code=$?
+assert_exit_code "patrol-body base exit" 0 "$code"
+assert_contains "patrol-body heading" "$output" \
+  '## pull_request_target startup_failure burst'
+assert_contains "patrol-body lookback line" "$output" 'in the last 26 hours'
+assert_contains "patrol-body repository row" "$output" \
+  '| **Repository** | `kubestellar/homebrew-tap` |'
+assert_contains "patrol-body detected row" "$output" '| **Detected** | 2026-12-05 04:00 UTC |'
+assert_contains "patrol-body patrol-run row" "$output" \
+  '| **Patrol run** | https://github.com/kubestellar/homebrew-tap/actions/runs/999 |'
+assert_contains "patrol-body run link" "$output" \
+  '[111](https://github.com/kubestellar/homebrew-tap/actions/runs/111)'
+assert_contains "patrol-body run row branch" "$output" '`branch-a`'
+assert_contains "patrol-body counts" "$output" '**3 run(s) across 2 branch(es).**'
+assert_contains "patrol-body runbook link" "$output" \
+  'runbooks/scheduled-workflow-failure.md#incident-class-correlated-startup_failure-bursts-on-pull_request_target-workflows'
+assert_contains "patrol-body footer" "$output" \
+  'automatically created by the startup-failure patrol workflow'
+
+# --- patrol-body: empty input renders zero counts, no broken table ---
+output=$(printf '' | NOW="2026-12-05 04:00 UTC" \
+  REPOSITORY="kubestellar/homebrew-tap" "$SCRIPT" patrol-body 2>&1)
+code=$?
+assert_exit_code "patrol-body empty exit" 0 "$code"
+assert_contains "patrol-body empty counts" "$output" '**0 run(s) across 0 branch(es).**'
+assert_not_contains "patrol-body empty no table header" "$output" '| Run | Workflow |'
+
+# --- patrol-body: missing REPOSITORY ---
+output=$(printf '' | "$SCRIPT" patrol-body 2>&1)
+code=$?
+assert_exit_code "patrol-body missing env exit" 1 "$code"
+assert_contains "patrol-body missing env message" "$output" \
+  'missing required env var REPOSITORY'
+
+# --- error contract: unknown mode and no mode ---
+output=$("$SCRIPT" bogus-mode 2>&1)
+code=$?
+assert_exit_code "unknown mode exit" 1 "$code"
+assert_contains "unknown mode message" "$output" "unknown mode 'bogus-mode'"
+
+output=$("$SCRIPT" 2>&1)
+code=$?
+assert_exit_code "no mode exit" 1 "$code"
+assert_contains "no mode message" "$output" "unknown mode ''"
+
+finish "startup_failure_patrol"
