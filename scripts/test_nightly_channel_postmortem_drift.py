@@ -85,6 +85,13 @@ BUDGET_RATIO = "~8.4x"
 WARN_FUNCTION = "def find_nightly_channel_warnings("
 WARN_CALLSITE = "channel_warnings = find_nightly_channel_warnings(parsed)"
 
+# The follow-up rulings the postmortem records for the two action items the
+# issue originally left open. If either line is edited away, the postmortem
+# stops recording why the tolerance was tightened / the nightly formula
+# declined, and the decision becomes unauditable from the document alone.
+TOLERANCE_RULING_MARKER = "tightened, tolerance removed"
+NIGHTLY_FORMULA_RULING_MARKER = "declined for now"
+
 
 class NightlyChannelPostmortemDriftTests(unittest.TestCase):
     @classmethod
@@ -257,6 +264,34 @@ class NightlyChannelPostmortemDriftTests(unittest.TestCase):
             "the postmortem no longer pins the ~8.4x budget-breach ratio; "
             "docs/slo.md's record cites the same figure — keep them in the "
             "same change",
+        )
+
+    # ------------------------------------------------------------------
+    # 5. The follow-up rulings stay recorded in the Action Items table.
+    # ------------------------------------------------------------------
+    def test_tolerance_tightening_ruling_is_recorded(self):
+        # The lockstep invariant's nightly tolerance was removed because its
+        # only covered state (the gap between the two goreleaser nightly
+        # commits) can no longer be produced by a legitimate publish. An
+        # edit that drops the ruling leaves the tightened test looking
+        # unmotivated.
+        self.assertIn(
+            TOLERANCE_RULING_MARKER,
+            self.postmortem_text,
+            "the postmortem no longer records the tolerance-tightening "
+            "ruling for the lockstep invariant (Action Items table): the "
+            "tightened scripts/test_crossformula_invariants.py would read "
+            "as unmotivated without it",
+        )
+
+    def test_nightly_formula_ruling_is_recorded(self):
+        self.assertIn(
+            NIGHTLY_FORMULA_RULING_MARKER,
+            self.postmortem_text,
+            "the postmortem no longer records the declined-for-now ruling "
+            "on a dedicated kc-agent-nightly formula (Action Items table): "
+            "the re-open condition (#423) is part of the decision and must "
+            "stay with it",
         )
 
 

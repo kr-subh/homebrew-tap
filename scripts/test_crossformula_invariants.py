@@ -25,15 +25,25 @@ formulae to each other or comparing a URL to the block it lives in:
     developer running `pytest scripts/` locally sees the same
     failure without going through the validator entrypoint.
 
+    This module deliberately enforces exactly what the validator
+    enforces: any version mismatch fails, with no nightly-rollover
+    tolerance. The one-day tolerance that used to live here (#278)
+    existed only because the upstream nightly pipeline bumped the two
+    formulae in separate commits and CI ran red in the minutes between
+    them. Upstream no longer publishes nightlies to this tap at all
+    (kubestellar/console#25207 and kubestellar/kubestellar-mcp#1417
+    withhold the tap token on nightly releases, verified on their
+    first nightly cycle 2026-12-05), so any nightly version, or any
+    version gap at all, reaching `Formula/` is a regression of one of
+    those withholds and must fail, not be tolerated.
+
 Runnable the same way as the sibling test modules:
 
     python3 scripts/test_crossformula_invariants.py
 """
 
-import re
 import unittest
 from collections import Counter
-from datetime import date
 
 from formula_parser import (
     FORMULA_DIR,
@@ -142,13 +152,12 @@ class CrossFormulaInvariants(unittest.TestCase):
         # invariant directly so a lone `pytest scripts/` run catches
         # the drift.
         #
-        # Nightly-cut tolerance: the upstream release pipeline bumps the two
-        # formulae in separate commits, creating a ~10-15 min window where the
-        # nightly.YYYYMMDD suffix differs by exactly one day. We allow that
-        # narrow gap (both must be nightly versions, base semver must match,
-        # and the date gap must be exactly 1 day) so that CI does not go red
-        # every night during the rollover window. Any other mismatch still
-        # fails hard.
+        # No nightly-rollover tolerance (deliberately): the one-day gap
+        # branch that used to be here (#278) covered a nightly publish
+        # path that no longer exists: upstream withholds the tap token
+        # on nightlies, so a nightly version in Formula/ is itself a
+        # regression to fail on, not a window to tolerate. See the
+        # module docstring and postmortem #839.
         need = {"kubestellar-ops", "kubestellar-deploy"}
         available = need & set(self.formulae)
         self.assertEqual(
@@ -164,43 +173,14 @@ class CrossFormulaInvariants(unittest.TestCase):
             )
             versions[stem] = m.group(1)
         distinct = set(versions.values())
-        if len(distinct) == 1:
-            return  # identical — always passes
-
-        # Versions differ; check for the permitted one-day nightly drift.
-        nightly_re = re.compile(
-            r'^(?P<base>.+)-nightly\.(?P<yyyymmdd>\d{8})$'
-        )
-        parsed = {}
-        for stem, ver in versions.items():
-            m = nightly_re.match(ver)
-            if m is None:
-                # Not a nightly version — any mismatch is a hard failure.
-                self.fail(
-                    f"kubestellar-ops and kubestellar-deploy must share the "
-                    f"same version (they release from a single kubestellar-mcp "
-                    f"binary set); got {versions}",
-                )
-            parsed[stem] = (m.group("base"), m.group("yyyymmdd"))
-
-        stems = sorted(parsed)
-        base_a, date_a = parsed[stems[0]]
-        base_b, date_b = parsed[stems[1]]
-
         self.assertEqual(
-            base_a, base_b,
-            f"kubestellar-ops and kubestellar-deploy nightly base versions "
-            f"differ (expected identical semver prefix); got {versions}",
-        )
-
-        day_a = date(int(date_a[:4]), int(date_a[4:6]), int(date_a[6:8]))
-        day_b = date(int(date_b[:4]), int(date_b[4:6]), int(date_b[6:8]))
-        gap = abs((day_b - day_a).days)
-        self.assertEqual(
-            gap, 1,
-            f"kubestellar-ops and kubestellar-deploy nightly versions differ "
-            f"by {gap} day(s); only a one-day gap during the nightly rollover "
-            f"window is tolerated; got {versions}",
+            len(distinct), 1,
+            f"kubestellar-ops and kubestellar-deploy must share the "
+            f"same version (they release from a single kubestellar-mcp "
+            f"binary set; a version gap, nightly-stamped or not, means "
+            f"an upstream publish landed partially - check whether a "
+            f"nightly publish slipped past the tap-token withhold "
+            f"(console#25207 / kubestellar-mcp#1417)); got {versions}",
         )
 
 

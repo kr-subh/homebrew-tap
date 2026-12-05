@@ -1,36 +1,40 @@
 #!/usr/bin/env python3
-"""Direct coverage for the nightly-rollover tolerance branch inside
+"""Direct coverage for the lockstep version-gap rejection inside
 ``CrossFormulaInvariants.test_ops_and_deploy_share_a_single_version``.
 
 The parent test in ``test_crossformula_invariants.py`` runs against
 the real ``Formula/*.rb`` files; in steady state they share an
-identical version string, which means the entire ``versions differ``
-branch (lines ~177-205) — the code that tolerates a one-day nightly
-rollover gap and rejects everything else — is **never executed** by
-the existing suite.
+identical version string, which means the ``versions differ``
+rejection path is **never executed** by the existing suite.
 
-That branch guards against a silent regression: if the tolerance
-regex or the ``gap == 1`` check breaks, CI would still stay green
-until a real rollover happens in production, and then either
+Until #839 that path carried a one-day nightly-rollover tolerance
+(#278): the upstream nightly pipeline once bumped the two formulae in
+separate commits, and the minutes between them had to be tolerated so
+CI stayed green. Upstream no longer publishes nightlies to this tap at
+all (kubestellar/console#25207 and kubestellar/kubestellar-mcp#1417
+withhold the tap token on nightly releases, verified on their first
+nightly cycle, 2026-12-05), so the tolerance had nothing left to
+cover: any nightly version reaching ``Formula/`` is now itself a
+regression of one of those withholds, and the invariant was tightened
+to fail on any version gap, nightly-stamped or not, matching exactly
+what ``scripts/validate_formulae.py``'s LOCKSTEP_GROUPS check does.
 
-  * mask a legitimate drift (bug goes green when it should be red), or
-  * red-storm every night for two weeks until someone patches the
-    invariant.
+This module drives the parent test method with synthetic in-memory
+formulae so the rejection path is exercised in both directions:
 
-Either failure mode is a quiet regression risk in a guardrail we
-depend on. This module drives the parent test method with synthetic
-in-memory formulae so every branch of the tolerance logic is
-exercised:
+  * identical versions: passes silently (the steady state)
+  * one-day nightly gap: FAILS (the shape #278 used to tolerate)
+  * two-day and seven-day nightly gaps: FAIL
+  * one-day gap across a month boundary: FAILS (guards that the
+    rejection is not accidentally narrowed to same-month stamps)
+  * same base, different nightly stamps, different days: FAILS
+  * different base semver with matching nightly stamps: FAILS
+  * one nightly + one non-nightly version: FAILS
+  * both non-nightly versions but different: FAILS
 
-  * identical versions — passes silently (short-circuit at line ~175)
-  * one-day nightly gap — passes (tolerance window)
-  * two-day nightly gap — fails
-  * seven-day nightly gap — fails
-  * same base, same-day nightly stamps but different — passes
-    (identical) — sanity anchor
-  * different base semver with matching nightly stamps — fails
-  * one nightly + one non-nightly version — fails (nightly regex miss)
-  * both non-nightly versions but different — fails
+If someone re-introduces a tolerance for nightly versions, the
+one-day-gap cases here go green-when-they-should-be-red, which is the
+exact regression class the module exists to catch.
 
 Runnable the same way as the sibling test modules::
 
@@ -76,43 +80,61 @@ def _run_lockstep_check(versions: dict) -> None:
 
 
 class NightlyRolloverToleranceBranch(unittest.TestCase):
-    """Exercises the ``versions differ`` branch of the lockstep check."""
+    """Exercises the ``versions differ`` rejection of the lockstep check.
+
+    The class name keeps the historical reference (#278, #839): this
+    is where the one-day nightly-rollover tolerance lived and where
+    its re-introduction would first show up.
+    """
 
     def test_identical_versions_pass(self):
-        # Short-circuit at ``if len(distinct) == 1: return`` — never
-        # enters the tolerance parser.
+        # Steady state: the real Formula/ pair always takes this path.
         _run_lockstep_check({
-            "kubestellar-ops": "0.3.39-nightly.20260829",
-            "kubestellar-deploy": "0.3.39-nightly.20260829",
+            "kubestellar-ops": "0.9.25",
+            "kubestellar-deploy": "0.9.25",
         })
 
-    def test_one_day_nightly_gap_is_tolerated(self):
-        # This is the rollover-window branch. Same base semver, dates
-        # differ by exactly one calendar day: the parent test must
-        # accept it silently.
+    def test_identical_nightly_versions_pass(self):
+        # Even a matching nightly pair passes the *lockstep* invariant
+        # (the pair moves together); the nightly-channel WARN in
+        # validate_formulae.py is what flags a nightly in Formula/ at
+        # all, and the crossformula check stays scoped to the pair.
         _run_lockstep_check({
-            "kubestellar-ops": "0.3.39-nightly.20260829",
-            "kubestellar-deploy": "0.3.39-nightly.20260830",
+            "kubestellar-ops": "0.9.26-nightly.20261204",
+            "kubestellar-deploy": "0.9.26-nightly.20261204",
         })
 
-    def test_one_day_gap_across_month_boundary_is_tolerated(self):
-        # Guards the ``date`` arithmetic — the tolerance must be a real
-        # calendar-day diff, not a string subtraction. 2026-08-31 -> 2026-09-01
-        # is a one-day gap even though the numeric stamp jumps by 71.
-        _run_lockstep_check({
-            "kubestellar-ops": "0.3.39-nightly.20260831",
-            "kubestellar-deploy": "0.3.39-nightly.20260901",
-        })
+    def test_one_day_nightly_gap_fails(self):
+        # The exact shape #278's tolerance existed for: same base
+        # semver, nightly stamps one calendar day apart. Since the
+        # upstream nightly publish path was closed (console#25207 /
+        # kubestellar-mcp#1417), this state can only reappear as a
+        # regression of one of those withholds, so it must fail.
+        with self.assertRaises(AssertionError) as ctx:
+            _run_lockstep_check({
+                "kubestellar-ops": "0.9.26-nightly.20261204",
+                "kubestellar-deploy": "0.9.26-nightly.20261205",
+            })
+        self.assertIn("must share the same version", str(ctx.exception))
+
+    def test_one_day_gap_across_month_boundary_fails(self):
+        # Guards that the rejection is not accidentally narrowed to
+        # same-month stamps: 2026-08-31 -> 2026-09-01 is a one-day
+        # calendar gap even though the numeric stamp jumps by 71.
+        with self.assertRaises(AssertionError) as ctx:
+            _run_lockstep_check({
+                "kubestellar-ops": "0.3.39-nightly.20260831",
+                "kubestellar-deploy": "0.3.39-nightly.20260901",
+            })
+        self.assertIn("must share the same version", str(ctx.exception))
 
     def test_two_day_nightly_gap_fails(self):
-        # First day outside the tolerance window: must fail loudly.
         with self.assertRaises(AssertionError) as ctx:
             _run_lockstep_check({
                 "kubestellar-ops": "0.3.39-nightly.20260829",
                 "kubestellar-deploy": "0.3.39-nightly.20260831",
             })
-        # The parent test's failure message names the gap.
-        self.assertIn("2 day", str(ctx.exception))
+        self.assertIn("must share the same version", str(ctx.exception))
 
     def test_seven_day_nightly_gap_fails(self):
         with self.assertRaises(AssertionError) as ctx:
@@ -120,32 +142,31 @@ class NightlyRolloverToleranceBranch(unittest.TestCase):
                 "kubestellar-ops": "0.3.39-nightly.20260822",
                 "kubestellar-deploy": "0.3.39-nightly.20260829",
             })
-        self.assertIn("7 day", str(ctx.exception))
+        self.assertIn("must share the same version", str(ctx.exception))
 
-    def test_different_base_semver_fails_even_with_nightly_stamps(self):
-        # Same nightly date but different base version. The parent
-        # test's base-equality check must reject this.
+    def test_different_base_semver_fails_even_with_matching_stamps(self):
+        # Same nightly date but different base version: still a gap.
         with self.assertRaises(AssertionError) as ctx:
             _run_lockstep_check({
                 "kubestellar-ops": "0.3.39-nightly.20260829",
                 "kubestellar-deploy": "0.3.40-nightly.20260829",
             })
-        self.assertIn("base versions", str(ctx.exception))
+        self.assertIn("must share the same version", str(ctx.exception))
 
     def test_nightly_plus_non_nightly_fails(self):
-        # One nightly + one stable version. The nightly regex fails on
-        # the stable side, and the parent test takes the ``not a
-        # nightly`` fallback and calls self.fail(...).
+        # One nightly + one stable version: the shape the goreleaser
+        # intermediate commits used to leave behind (e.g. 4d0d49e,
+        # 2026-11-24, ops nightly vs deploy stable). The validator
+        # always failed this; now the invariant test does too.
         with self.assertRaises(AssertionError) as ctx:
             _run_lockstep_check({
-                "kubestellar-ops": "0.3.39",
-                "kubestellar-deploy": "0.3.39-nightly.20260829",
+                "kubestellar-ops": "0.9.25-nightly.20261124",
+                "kubestellar-deploy": "0.9.24",
             })
         self.assertIn("must share the same version", str(ctx.exception))
 
     def test_two_distinct_non_nightly_versions_fail(self):
-        # Neither side is a nightly build — the tolerance logic never
-        # applies and the parent test must fail hard.
+        # Neither side is a nightly build: plain stable drift.
         with self.assertRaises(AssertionError) as ctx:
             _run_lockstep_check({
                 "kubestellar-ops": "0.3.39",
