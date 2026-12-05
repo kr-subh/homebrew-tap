@@ -154,6 +154,134 @@ class RepoTests(unittest.TestCase):
         self.assertTrue(all(v.startswith(".github/workflows/demo.yml: push.paths") for v in violations))
         self.assertNotIn("scripts/only_in_a_comment.sh", missing)
 
+    def test_shell_script_shell_out_to_python_is_reported(self):
+        # Regression test for #830, instance 1: a referenced .sh that
+        # executes a scripts/*.py helper (the brew-ci.yml ->
+        # verify_release_artifacts.sh -> formula_parser.py shape, spelled
+        # `"$PYTHON" "$REPO_ROOT/scripts/formula_parser.py"` in the live
+        # case, which REPO_PATH_RE's lookbehind cannot see). The gate must
+        # treat the .py as a dependency of the workflow, so a filter that
+        # lists only the .sh leaves the .py uncovered.
+        (self.root / "scripts/run_it.sh").write_text(
+            '. "$ROOT/scripts/lib_helper.sh"\n'
+            '"$PYTHON" "$REPO_ROOT/scripts/tool2.py" --flag "$arg"\n'
+        )
+        (self.root / "scripts/tool2.py").write_text("X = 2\n")
+        self._write(("scripts/run_it.sh",), ("scripts/**", ".github/**", ".toolrc", "requirements-dev.txt"))
+        violations = gate.check_all(self.root)
+        missing = {v.split("does not cover ")[1] for v in violations}
+        self.assertIn("scripts/tool2.py", missing)
+        full = ("scripts/**", ".github/**", ".toolrc", "requirements-dev.txt")
+        self._write(full, full)
+        self.assertEqual(gate.check_all(self.root), [])
+
+    def test_shell_script_py_mention_in_comment_is_ignored(self):
+        # The comment-stripping half of the .sh -> .py edge: prose in a
+        # stripped comment line must not fabricate a dependency (the same
+        # rule the workflow-body scan enforces via COMMENT_RE).
+        (self.root / "scripts/run_it.sh").write_text(
+            '. "$ROOT/scripts/lib_helper.sh"\n'
+            "# see scripts/tool2.py for the extraction this used to do\n"
+            "true\n"
+        )
+        (self.root / "scripts/tool2.py").write_text("X = 2\n")
+        self._write(("scripts/run_it.sh",), ("scripts/**", ".github/**", ".toolrc", "requirements-dev.txt"))
+        self.assertNotIn("scripts/tool2.py", {v.split("does not cover ")[1] for v in gate.check_all(self.root)})
+
+    def test_shell_script_py_mention_of_missing_file_is_ignored(self):
+        # The existence half of the .sh -> .py edge: a scripts/*.py token
+        # naming a file that does not exist in the checkout must not count.
+        (self.root / "scripts/run_it.sh").write_text(
+            '. "$ROOT/scripts/lib_helper.sh"\n'
+            '"$PYTHON" "$REPO_ROOT/scripts/no_such_tool.py" --flag\n'
+        )
+        self._write(("scripts/run_it.sh",), ("scripts/**", ".github/**", ".toolrc", "requirements-dev.txt"))
+        self.assertNotIn(
+            "scripts/no_such_tool.py", {v.split("does not cover ")[1] for v in gate.check_all(self.root)}
+        )
+
+    def test_mjs_import_of_sibling_mjs_is_reported(self):
+        # Regression test for #830, instance 2: a referenced .mjs that
+        # imports a sibling scripts/*.mjs (the validate-formulae.yml ->
+        # jscpd-ratchet.mjs -> lib_emit_summary.mjs shape). The gate must
+        # treat the imported .mjs as a dependency, so a filter that lists
+        # only the importer leaves the sibling uncovered. All three
+        # specifier spellings the regex accepts (single-quoted, double-
+        # quoted, require()) must resolve to the same sibling.
+        (self.root / "scripts/ratchet.mjs").write_text(
+            "import { spawnSync } from 'node:child_process';\n"
+            "import { emitCiSummary } from './lib_emit_summary.mjs';\n"
+            "import { other } from \"./lib_emit_summary.mjs\";\n"
+            "const extra = require('./lib_emit_summary.mjs');\n"
+        )
+        (self.root / "scripts/lib_emit_summary.mjs").write_text("export function emitCiSummary() {}\n")
+        (self.root / ".github/workflows/demo.yml").write_text(
+            WORKFLOW.format(
+                push_paths=_paths("scripts/ratchet.mjs"),
+                pr_paths=_paths("scripts/**", ".github/**", ".toolrc", "requirements-dev.txt"),
+            ).replace(
+                "      - run: bash scripts/run_it.sh\n",
+                "      - run: node scripts/ratchet.mjs\n",
+            )
+        )
+        violations = gate.check_all(self.root)
+        missing = {v.split("does not cover ")[1] for v in violations}
+        self.assertIn("scripts/lib_emit_summary.mjs", missing)
+        # And the same workflow passes once the filter covers the sibling
+        # (scripts/** matches scripts/lib_emit_summary.mjs).
+        full = ("scripts/**", ".github/**", ".toolrc", "requirements-dev.txt")
+        (self.root / ".github/workflows/demo.yml").write_text(
+            WORKFLOW.format(push_paths=_paths(*full), pr_paths=_paths(*full)).replace(
+                "      - run: bash scripts/run_it.sh\n",
+                "      - run: node scripts/ratchet.mjs\n",
+            )
+        )
+        self.assertEqual(gate.check_all(self.root), [])
+
+    def test_mjs_import_of_missing_sibling_mjs_is_ignored(self):
+        # The existence half of the .mjs -> .mjs edge: an import of a
+        # specifier that does not resolve to a file in the checkout must
+        # not count (also covers the ../ escape guard in _mjs_import_deps:
+        # a bare './missing.mjs' resolves to scripts/missing.mjs, which
+        # does not exist, and a '../../outside.mjs' escapes the root).
+        (self.root / "scripts/ratchet.mjs").write_text(
+            "import { emitCiSummary } from './missing.mjs';\n"
+            "import { other } from '../../outside.mjs';\n"
+        )
+        (self.root / ".github/workflows/demo.yml").write_text(
+            WORKFLOW.format(
+                push_paths=_paths("scripts/ratchet.mjs"),
+                pr_paths=_paths("scripts/**", ".github/**", ".toolrc", "requirements-dev.txt"),
+            ).replace(
+                "      - run: bash scripts/run_it.sh\n",
+                "      - run: node scripts/ratchet.mjs\n",
+            )
+        )
+        missing = {v.split("does not cover ")[1] for v in gate.check_all(self.root)}
+        self.assertNotIn("scripts/missing.mjs", missing)
+        self.assertNotIn("outside.mjs", missing)
+
+    def test_mjs_import_of_parent_dir_sibling_is_reported(self):
+        # The ../ resolution half of _mjs_import_deps: an importer in a
+        # subdirectory pulling a sibling from scripts/ itself must resolve
+        # to that scripts/<name>.mjs path (not scripts/sub/…).
+        (self.root / "scripts/sub").mkdir()
+        (self.root / "scripts/sub/ratchet.mjs").write_text(
+            "import { emitCiSummary } from '../lib_emit_summary.mjs';\n"
+        )
+        (self.root / "scripts/lib_emit_summary.mjs").write_text("export function emitCiSummary() {}\n")
+        (self.root / ".github/workflows/demo.yml").write_text(
+            WORKFLOW.format(
+                push_paths=_paths("scripts/sub/ratchet.mjs"),
+                pr_paths=_paths("scripts/**", ".github/**", ".toolrc", "requirements-dev.txt"),
+            ).replace(
+                "      - run: bash scripts/run_it.sh\n",
+                "      - run: node scripts/sub/ratchet.mjs\n",
+            )
+        )
+        missing = {v.split("does not cover ")[1] for v in gate.check_all(self.root)}
+        self.assertIn("scripts/lib_emit_summary.mjs", missing)
+
     def test_main_exit_codes(self):
         self._write(("nothing/**",), ("nothing/**",))
         with redirect_stderr(io.StringIO()) as err:
