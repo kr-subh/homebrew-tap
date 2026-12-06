@@ -391,6 +391,46 @@ class PrFilterParityTests(unittest.TestCase):
         )
         self.assertEqual(gate.check_pr_filter_parity(self.root), [])
 
+    def test_mixed_quoted_and_unquoted_dorny_entries_are_compared_whole(self):
+        # Review finding 2 on PR #866: the dorny block is valid YAML with
+        # either quoted or unquoted entries, and a list mixing the forms
+        # must be read whole. The first parser silently compared only the
+        # quoted prefix, so an unquoted-only extra entry (exactly a
+        # one-sided drift) was invisible.
+        self._write(("a/**",), ())
+        (self.root / ".github/workflows/demo.yml").write_text(
+            PARITY_WORKFLOW.format(
+                push_paths=_paths("a/**"),
+                dorny_paths=(
+                    "              - 'a/**'\n"
+                    "              - scripts/unquoted-extra.sh"
+                ),
+            )
+        )
+        violations = gate.check_pr_filter_parity(self.root)
+        self.assertEqual(len(violations), 1)
+        self.assertIn(
+            "detect-changes paths-filter lists scripts/unquoted-extra.sh",
+            violations[0],
+        )
+
+    def test_unquoted_dorny_list_is_compared_not_skipped(self):
+        # The other half of review finding 2: an all-unquoted list made
+        # the first parser skip the workflow entirely, so no parity
+        # comparison ran at all. It must be read and compared.
+        self._write(("a/**", "scripts/push-only.sh"), ())
+        (self.root / ".github/workflows/demo.yml").write_text(
+            PARITY_WORKFLOW.format(
+                push_paths=_paths("a/**", "scripts/push-only.sh"),
+                dorny_paths="              - a/**",
+            )
+        )
+        violations = gate.check_pr_filter_parity(self.root)
+        self.assertEqual(len(violations), 1)
+        self.assertIn(
+            "on.push.paths lists scripts/push-only.sh", violations[0]
+        )
+
     def test_dorny_call_without_any_list_is_ignored(self):
         # A filters block with no `any:` list is not the PR-gating
         # shape (its own consumer would break first); the gate must not
@@ -405,8 +445,12 @@ class PrFilterParityTests(unittest.TestCase):
         self.assertEqual(gate.check_pr_filter_parity(self.root), [])
 
     def test_violations_name_the_workflow_file(self):
-        self._write(("a/**",), ())
+        # Must produce a real disagreement (a two-sided drift): an empty
+        # dorny list would make _dorny_filter_list return None and skip
+        # the workflow entirely, leaving the assertion vacuously green.
+        self._write(("a/**", "scripts/x.sh"), ("a/**", "scripts/other.sh"))
         violations = gate.check_pr_filter_parity(self.root)
+        self.assertEqual(len(violations), 2)
         self.assertTrue(
             all(v.startswith(".github/workflows/demo.yml: ") for v in violations)
         )

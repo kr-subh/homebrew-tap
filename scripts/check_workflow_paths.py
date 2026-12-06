@@ -267,17 +267,28 @@ def _dorny_filter_list(text: str) -> list[str] | None:
     named filter is not the PR-gating shape this gate compares; a
     missing ``any:`` output would break the workflow's own
     ``detect-changes`` consumer before parity could matter).
+
+    Entries may be quoted or unquoted (both are valid YAML for this
+    action's filter values), so the block scan accepts either form and
+    the whole ``any:`` run is compared: a silently partial read of a
+    mixed list would itself be a parity blind spot, the exact drift
+    class this gate exists to catch.
     """
     if PATHS_FILTER_ACTION not in text:
         return None
     block = re.search(
-        r"^\s*filters:\s*\|\s*\n\s*any:\s*\n((?:\s+-\s+['\"][^'\"]+['\"]\s*\n)+)",
+        r"^\s*filters:\s*\|\s*\n\s*any:\s*\n((?:\s+-\s+['\"]?[^'\"\n]+['\"]?\s*\n)+)",
         text,
         re.MULTILINE,
     )
     if block is None:
         return None
-    return re.findall(r"-\s+['\"]([^'\"]+)['\"]", block.group(1))
+    # Anchored on the trailing newline (not $) so every list line in the
+    # block matches, not just the final one.
+    return [
+        entry.strip().strip("'\"")
+        for entry in re.findall(r"-\s+(['\"]?[^'\"\n]+['\"]?)\s*\n", block.group(1))
+    ]
 
 
 def check_pr_filter_parity(root: Path) -> list[str]:
