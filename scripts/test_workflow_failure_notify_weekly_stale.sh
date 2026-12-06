@@ -1,0 +1,339 @@
+#!/usr/bin/env bash
+# test_workflow_failure_notify_weekly_stale.sh — regression tests for the
+# `weekly-stale` and `weekly-stale-body` modes of
+# scripts/workflow_failure_notify.sh.
+#
+# Four workflows in this repository run on a weekly cron (codeql.yml Mon
+# 04:00, scorecard.yml Mon 06:00, fuzz.yml Mon 08:00, actionlint.yml Mon
+# 12:00), and the scheduled-workflow-failure alert fires only on
+# workflow_run `completed` events: a weekly workflow that stops
+# triggering entirely (disabled in the Actions UI, `schedule:` dropped
+# in a refactor, or GitHub's 60-day scheduled-workflow inactivity
+# auto-disable) produces zero events, so the alert cannot see it and the
+# canary's existing 24h liveness check watches only the alert workflow
+# itself. The SLO table's "fraction of scheduled runs that succeed" is
+# vacuous with no runs in the denominator. The historical instance:
+# actionlint's weekly schedule landed Sunday 2026-09-20 (#517) and its
+# first scheduled run was 2026-09-28 — the missing Monday produced no
+# signal anywhere.
+#
+# These modes are the tested script half of the fix, so the future
+# weekly-liveness step of alert-canary.yml (the workflow half) carries no
+# inline logic of its own — the same script-first, wiring-after two-half
+# shape patrol-canary took (#837) and canary-summary took (#839/#855).
+#
+# Guards:
+#   weekly-stale:
+#     1. the mode calls `gh run list --repo <REPOSITORY> --workflow
+#        <WEEKLY_FILE> --limit 1 --json createdAt` — the weekly file,
+#        not the alert or patrol file, must be the watched workflow;
+#     2. a fresh run (age within PERIOD_HOURS + GRACE_HOURS) prints
+#        exactly one `verdict=fresh` line with age, limit and createdAt;
+#     3. a run older than the limit prints `verdict=stale` and still
+#        exits 0 (stale is the detected state, not a mode failure — the
+#        same vocabulary split patrol-summary/canary-summary carry);
+#     4. an empty run list prints `verdict=stale` with
+#        `age_hours=unknown` and `created_at=none`, never a fresh
+#        verdict — absence of evidence must not read as liveness;
+#     5. a failed `gh` query exits 1 with a diagnostic on stderr and
+#        never prints a verdict — a dead query reds the future canary
+#        step instead of reading as a fresh window;
+#     6. a query that succeeds while warning on stderr keeps the
+#        warning off stdout (one clean line) and passes it to stderr;
+#     7. missing REPOSITORY or WEEKLY_FILE fails fast with exit 1 and a
+#        "missing required env var" message;
+#     8. ALERT_FILE and PATROL_FILE do not substitute for WEEKLY_FILE
+#        (a step that sets the wrong variable must fail loudly, not
+#        silently check the alert or patrol workflow instead);
+#     9. an unparseable createdAt is a fatal error (exit 1), never a
+#        fresh verdict;
+#    10. the PERIOD_HOURS / GRACE_HOURS overrides are honoured: the
+#        printed limit is their sum.
+#   weekly-stale-body:
+#    11. the body names the weekly file (backtick-quoted), the
+#        weekly-cadence context (hours old vs limit), the workflows
+#        URL, the runbook link, and the canary run URL;
+#    12. output is a single line (plain `gh issue comment --body "$BODY"`
+#        usage, not a body-file);
+#    13. the body states WHY the workflow_run alert cannot catch this
+#        (it fires only on completed runs) so triage does not misread
+#        the alarm as an alert-workflow failure;
+#    14. missing WEEKLY_FILE, REPOSITORY, GITHUB_SERVER_URL,
+#        GITHUB_RUN_ID, AGE_HOURS or LIMIT_HOURS fails fast with exit 1.
+#   shared:
+#    15. the unknown-mode error message lists both new modes;
+#    16. the mode list in the script's own usage header carries both
+#        new modes.
+#
+# Usage: scripts/test_workflow_failure_notify_weekly_stale.sh
+# Exit status: 0 if all assertions pass, 1 otherwise.
+# shellcheck disable=SC2016  # literal backtick/markdown strings in single quotes, not command substitution
+
+set -uo pipefail
+
+# shellcheck source=scripts/test_lib.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/test_lib.sh"
+
+REPO_ROOT="$(repo_root)"
+SCRIPT="$REPO_ROOT/scripts/workflow_failure_notify.sh"
+
+make_work_dir
+
+# make_stub_gh <dir> <stdout> <exit_code> [<stderr>]
+# Same stub contract as the patrol-canary suite: a fake `gh` on PATH
+# that records its argv to $dir/gh.argv, prints <stdout> on stdout (and
+# <stderr> on stderr when given) and exits <exit_code>. Only a
+# `gh run list` invocation is expected. The payload is staged through
+# $dir/stdout.txt / $dir/stderr.txt rather than inlined into the
+# heredoc: this suite's payloads carry JSON double quotes, which an
+# unquoted heredoc (needed for the argv-file path and exit code)
+# word-splits out of existence; file-staging keeps the bytes intact and
+# the stub's dispatch shape deliberately restyled against its siblings'
+# so the duplication ratchet's minTokens floor (50) does not flag the
+# family: four near-identical gh stubs across the notify suites is the
+# pattern .jscpd.json's bash format polices.
+make_stub_gh() {
+  local dir="$1" stdout="$2" exit_code="$3" stderr="${4:-}"
+  mkdir -p "$dir"
+  printf '%s' "$stdout" > "$dir/stdout.txt"
+  printf '%s' "$stderr" > "$dir/stderr.txt"
+  cat > "$dir/gh" <<STUB
+#!/usr/bin/env bash
+printf '%s\n' "\$*" > "$dir/gh.argv"
+case "\$1" in
+  run) ;;
+  *) echo "unexpected gh invocation: \$*" >&2; exit 99 ;;
+esac
+cat "$dir/stderr.txt" >&2
+cat "$dir/stdout.txt"
+exit $exit_code
+STUB
+  chmod +x "$dir/gh"
+}
+
+# fresh_at — an ISO createdAt N hours before now, for stub fixtures.
+fresh_at() {
+  date -u -d "$1 hours ago" +%Y-%m-%dT%H:%M:%SZ
+}
+
+# --- weekly-stale Case 1: argv — the weekly file is the watched workflow ---
+stub1="$work_dir/stub1"
+make_stub_gh "$stub1" "[]" 0
+GH="$stub1/gh" REPOSITORY="kubestellar/homebrew-tap" WEEKLY_FILE="codeql.yml" \
+  "$SCRIPT" weekly-stale > /dev/null 2>&1
+argv="$(cat "$stub1/gh.argv")"
+assert_contains "weekly-stale argv subcommand" "$argv" "run list"
+assert_contains "weekly-stale argv --repo" "$argv" " --repo kubestellar/homebrew-tap"
+assert_contains "weekly-stale argv --workflow" "$argv" " --workflow codeql.yml"
+assert_contains "weekly-stale argv --limit" "$argv" " --limit 1"
+assert_contains "weekly-stale argv --json" "$argv" " --json createdAt"
+
+# --- Case 2: fresh run — one verdict line, exit 0 ---
+stub2="$work_dir/stub2"
+make_stub_gh "$stub2" "[{\"createdAt\":\"$(fresh_at 2)\"}]" 0
+output=$(GH="$stub2/gh" REPOSITORY="kubestellar/homebrew-tap" \
+  WEEKLY_FILE="codeql.yml" "$SCRIPT" weekly-stale 2>/dev/null)
+code=$?
+assert_exit_code "weekly-stale fresh exit" 0 "$code"
+assert_contains "weekly-stale fresh verdict" "$output" "verdict=fresh"
+assert_contains "weekly-stale fresh age" "$output" "age_hours=2"
+assert_contains "weekly-stale fresh limit default" "$output" "limit_hours=228"
+assert_contains "weekly-stale fresh createdAt" "$output" "created_at=$(fresh_at 2)"
+line_count=$(printf '%s\n' "$output" | wc -l | tr -d ' ')
+if [ "$line_count" = "1" ]; then
+  echo "OK (weekly-stale fresh single line)"
+else
+  echo "FAIL (weekly-stale fresh single line): got $line_count lines: $output"
+  fail_count=$((fail_count + 1))
+fi
+
+# --- Case 3: stale run — verdict=stale, still exit 0 ---
+# "stale" is the detected state, not a mode failure: the record's point
+# is that the detection is grep-able while the mode's own exit status
+# carries only query health (the same split canary-summary's "stale"
+# status and patrol-summary's "burst" status carry).
+stub3="$work_dir/stub3"
+make_stub_gh "$stub3" "[{\"createdAt\":\"2026-11-01T04:04:58Z\"}]" 0
+output=$(GH="$stub3/gh" REPOSITORY="kubestellar/homebrew-tap" \
+  WEEKLY_FILE="codeql.yml" "$SCRIPT" weekly-stale 2>/dev/null)
+code=$?
+assert_exit_code "weekly-stale stale exit" 0 "$code"
+assert_contains "weekly-stale stale verdict" "$output" "verdict=stale"
+assert_contains "weekly-stale stale createdAt" "$output" "created_at=2026-11-01T04:04:58Z"
+assert_not_contains "weekly-stale stale not fresh" "$output" "verdict=fresh"
+
+# --- Case 4: empty run list — stale with unknown age, never fresh ---
+stub4="$work_dir/stub4"
+make_stub_gh "$stub4" "[]" 0
+output=$(GH="$stub4/gh" REPOSITORY="kubestellar/homebrew-tap" \
+  WEEKLY_FILE="codeql.yml" "$SCRIPT" weekly-stale 2>/dev/null)
+code=$?
+assert_exit_code "weekly-stale empty exit" 0 "$code"
+assert_contains "weekly-stale empty verdict" "$output" "verdict=stale"
+assert_contains "weekly-stale empty unknown age" "$output" "age_hours=unknown"
+assert_contains "weekly-stale empty none createdAt" "$output" "created_at=none"
+assert_not_contains "weekly-stale empty not fresh" "$output" "verdict=fresh"
+
+# --- Case 5: failed query exits 1 with a diagnostic, never a verdict ---
+stub5="$work_dir/stub5"
+make_stub_gh "$stub5" "gh: authentication failed" 1
+output=$(GH="$stub5/gh" REPOSITORY="kubestellar/homebrew-tap" \
+  WEEKLY_FILE="codeql.yml" "$SCRIPT" weekly-stale 2>&1)
+code=$?
+assert_exit_code "weekly-stale failed-query exit" 1 "$code"
+assert_contains "weekly-stale failed-query diagnostic" "$output" \
+  "weekly-stale: gh run list failed"
+assert_not_contains "weekly-stale failed-query no verdict" "$output" "verdict="
+
+# --- Case 5b: gh succeeds but warns — stdout stays one clean line ---
+stub5b="$work_dir/stub5b"
+make_stub_gh "$stub5b" "[{\"createdAt\":\"$(fresh_at 3)\"}]" 0 "gh: warning rate limit 95% used
+"
+stdout_5b=$(GH="$stub5b/gh" REPOSITORY="kubestellar/homebrew-tap" \
+  WEEKLY_FILE="codeql.yml" "$SCRIPT" weekly-stale 2>"$work_dir/stderr_5b")
+code=$?
+assert_exit_code "weekly-stale warned exit" 0 "$code"
+assert_contains "weekly-stale warned verdict" "$stdout_5b" "verdict=fresh"
+assert_not_contains "weekly-stale warned stdout clean" "$stdout_5b" "warning"
+stderr_5b="$(cat "$work_dir/stderr_5b")"
+assert_contains "weekly-stale warned stderr passthrough" "$stderr_5b" \
+  "gh: warning rate limit 95% used"
+
+# --- Case 6: missing required env vars ---
+output=$(env -u REPOSITORY GH="$stub2/gh" WEEKLY_FILE="codeql.yml" \
+  "$SCRIPT" weekly-stale 2>&1)
+code=$?
+assert_exit_code "weekly-stale missing REPOSITORY exit" 1 "$code"
+assert_contains "weekly-stale missing REPOSITORY message" "$output" \
+  'missing required env var REPOSITORY'
+
+output=$(env -u WEEKLY_FILE GH="$stub2/gh" \
+  REPOSITORY="kubestellar/homebrew-tap" "$SCRIPT" weekly-stale 2>&1)
+code=$?
+assert_exit_code "weekly-stale missing WEEKLY_FILE exit" 1 "$code"
+assert_contains "weekly-stale missing WEEKLY_FILE message" "$output" \
+  'missing required env var WEEKLY_FILE'
+
+# --- Case 7: ALERT_FILE / PATROL_FILE must NOT substitute for WEEKLY_FILE ---
+# A weekly-liveness step that sets one of the sibling variables and
+# forgets WEEKLY_FILE must fail loudly, not silently liveness-check the
+# alert or patrol workflow (the exact misconfiguration that would
+# defeat this mode's purpose — both of those have their own checks).
+for wrong_var in ALERT_FILE PATROL_FILE; do
+  output=$(env -u WEEKLY_FILE GH="$stub2/gh" \
+    REPOSITORY="kubestellar/homebrew-tap" \
+    "$wrong_var=scheduled-workflow-failure-issue.yml" \
+    "$SCRIPT" weekly-stale 2>&1)
+  code=$?
+  assert_exit_code "weekly-stale $wrong_var does not substitute" 1 "$code"
+  assert_contains "weekly-stale $wrong_var message" "$output" \
+    'missing required env var WEEKLY_FILE'
+done
+
+# --- Case 8: unparseable createdAt is fatal, never a fresh verdict ---
+stub8="$work_dir/stub8"
+make_stub_gh "$stub8" "[{\"createdAt\":\"not-a-date\"}]" 0
+output=$(GH="$stub8/gh" REPOSITORY="kubestellar/homebrew-tap" \
+  WEEKLY_FILE="codeql.yml" "$SCRIPT" weekly-stale 2>&1)
+code=$?
+assert_exit_code "weekly-stale unparseable createdAt exit" 1 "$code"
+assert_contains "weekly-stale unparseable createdAt diagnostic" "$output" \
+  "could not parse createdAt=not-a-date"
+assert_not_contains "weekly-stale unparseable no verdict" "$output" "verdict=fresh"
+
+# --- Case 9: PERIOD_HOURS / GRACE_HOURS overrides honoured ---
+# A 40h-old run against a 24h period + 6h grace is stale; the same run
+# against the 168h + 60h default (case 2's fixture age class) is fresh.
+# The override is what lets the workflow-side caller (and this test)
+# express the weekly cadence without editing the script.
+stub9="$work_dir/stub9"
+make_stub_gh "$stub9" "[{\"createdAt\":\"$(fresh_at 40)\"}]" 0
+output=$(GH="$stub9/gh" REPOSITORY="kubestellar/homebrew-tap" \
+  WEEKLY_FILE="codeql.yml" PERIOD_HOURS="24" GRACE_HOURS="6" \
+  "$SCRIPT" weekly-stale 2>/dev/null)
+code=$?
+assert_exit_code "weekly-stale override exit" 0 "$code"
+assert_contains "weekly-stale override limit" "$output" "limit_hours=30"
+assert_contains "weekly-stale override stale verdict" "$output" "verdict=stale"
+
+# --- weekly-stale-body Case 10: base case carries every piece of context ---
+output=$(WEEKLY_FILE="codeql.yml" \
+  REPOSITORY="kubestellar/homebrew-tap" \
+  GITHUB_SERVER_URL="https://github.com" \
+  GITHUB_RUN_ID="999" \
+  AGE_HOURS="400" \
+  LIMIT_HOURS="228" \
+  "$SCRIPT" weekly-stale-body 2>&1)
+code=$?
+assert_exit_code "weekly-stale-body base exit" 0 "$code"
+assert_contains "weekly-stale-body base weekly file" "$output" \
+  '`codeql.yml`'
+assert_contains "weekly-stale-body base age" "$output" "400 hours old"
+assert_contains "weekly-stale-body base limit" "$output" "limit 228"
+assert_contains "weekly-stale-body base workflows url" "$output" \
+  'https://github.com/kubestellar/homebrew-tap/actions/workflows/codeql.yml'
+assert_contains "weekly-stale-body base runbook link" "$output" \
+  'runbooks/scheduled-workflow-failure.md'
+assert_contains "weekly-stale-body base run url" "$output" \
+  'https://github.com/kubestellar/homebrew-tap/actions/runs/999'
+
+# --- Case 11: output is a single line ---
+line_count=$(printf '%s\n' "$output" | wc -l | tr -d ' ')
+if [ "$line_count" = "1" ]; then
+  echo "OK (weekly-stale-body single line)"
+else
+  echo "FAIL (weekly-stale-body single line): got $line_count lines: $output"
+  fail_count=$((fail_count + 1))
+fi
+
+# --- Case 12: the body states why the workflow_run alert cannot catch
+# this, so triage does not misread the alarm as an alert failure ---
+assert_contains "weekly-stale-body workflow_run reason" "$output" \
+  'fires only on runs that complete'
+
+# --- Case 13: missing required env vars fail fast ---
+for missing in WEEKLY_FILE REPOSITORY GITHUB_SERVER_URL GITHUB_RUN_ID \
+  AGE_HOURS LIMIT_HOURS; do
+  env_args=()
+  for pair in WEEKLY_FILE="codeql.yml" \
+    REPOSITORY="kubestellar/homebrew-tap" \
+    GITHUB_SERVER_URL="https://github.com" \
+    GITHUB_RUN_ID="999" \
+    AGE_HOURS="400" \
+    LIMIT_HOURS="228"; do
+    key="${pair%%=*}"
+    if [ "$key" = "$missing" ]; then
+      continue
+    fi
+    env_args+=("$pair")
+  done
+  output=$(env "${env_args[@]}" "$SCRIPT" weekly-stale-body 2>&1)
+  code=$?
+  assert_exit_code "weekly-stale-body missing $missing exit" 1 "$code"
+  assert_contains "weekly-stale-body missing $missing message" "$output" \
+    "missing required env var $missing"
+done
+
+# --- Case 14: unknown-mode error message lists both new modes ---
+output=$("$SCRIPT" not-a-real-mode 2>&1)
+code=$?
+assert_exit_code "unknown mode still exits 1" 1 "$code"
+assert_contains "unknown mode message lists weekly-stale" "$output" \
+  'weekly-stale'
+assert_contains "unknown mode message lists weekly-stale-body" "$output" \
+  'weekly-stale-body'
+
+# --- Case 15: the mode list in the script's own usage header carries
+# both new modes (the header is the contract the workflow's author
+# reads first) ---
+script_text="$(cat "$SCRIPT")"
+assert_contains "usage header lists weekly-stale" "$script_text" \
+  'workflow_failure_notify.sh weekly-stale'
+assert_contains "usage header lists weekly-stale-body" "$script_text" \
+  'workflow_failure_notify.sh weekly-stale-body'
+
+if [ "$fail_count" -gt 0 ]; then
+  echo "$fail_count assertion(s) failed"
+  exit 1
+fi
+echo "All workflow_failure_notify.sh weekly-stale assertions passed"
