@@ -88,40 +88,40 @@ class ViolationTests(unittest.TestCase):
 
 
 class RepoTests(unittest.TestCase):
-    def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self._tmp.name)
-        (self.root / ".github/workflows").mkdir(parents=True)
+    """Each test builds a throwaway repo tree via `_repo_with`."""
 
-    def tearDown(self):
-        self._tmp.cleanup()
-
-    def _write(self, text: str, name: str = "demo.yml") -> None:
-        (self.root / ".github/workflows" / name).write_text(text)
+    def _repo_with(self, text: str, name: str = "demo.yml") -> Path:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        workflows = root / ".github/workflows"
+        workflows.mkdir(parents=True)
+        (workflows / name).write_text(text)
+        return root
 
     def test_check_all_skips_non_push_workflow(self):
-        self._write(NO_PUSH)
-        self.assertEqual(gate.check_all(self.root), [])
+        root = self._repo_with(NO_PUSH)
+        self.assertEqual(gate.check_all(root), [])
 
     def test_check_all_reports_file_and_problem(self):
-        self._write(PUSH)
+        root = self._repo_with(PUSH)
         self.assertEqual(
-            gate.check_all(self.root),
+            gate.check_all(root),
             [".github/workflows/demo.yml: no concurrency group (push-triggered workflows must cancel superseded runs)"],
         )
 
     def test_check_all_reads_yaml_extension_too(self):
-        (self.root / ".github/workflows" / "demo.yaml").write_text(PUSH)
-        self.assertEqual(len(gate.check_all(self.root)), 1)
+        root = self._repo_with(PUSH, name="demo.yaml")
+        self.assertEqual(len(gate.check_all(root)), 1)
 
     def test_main_exit_codes(self):
-        self._write(PUSH)
+        root = self._repo_with(PUSH)
         with redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(gate.main(["--root", str(self.root)]), 1)
+            self.assertEqual(gate.run_cli(["--root", str(root)]), 1)
         self.assertIn("workflow push-concurrency gate: FAIL", err.getvalue())
-        self._write(_with_concurrency(PUSH, GOOD_GROUP))
+        root = self._repo_with(_with_concurrency(PUSH, GOOD_GROUP))
         with redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(gate.main(["--root", str(self.root)]), 0)
+            self.assertEqual(gate.run_cli(["--root", str(root)]), 0)
         self.assertIn("OK", out.getvalue())
 
 

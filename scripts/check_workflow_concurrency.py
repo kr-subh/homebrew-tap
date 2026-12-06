@@ -111,27 +111,32 @@ def check_all(root: Path) -> list[str]:
     return violations
 
 
-def main(argv: list[str] | None = None) -> int:
+BANNER = (
+    "Each listed workflow runs on `push`, so a burst of pushes to the "
+    "same branch starts duplicate runs and only the newest matters. "
+    "Give it a top-level `concurrency:` block with "
+    "`cancel-in-progress: true`, matching the group style used in "
+    "actionlint.yml and brew-ci.yml."
+)
+
+
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--root", default=".", help="repository root (default: cwd)")
-    root = Path(parser.parse_args(argv).root).resolve()
-    violations = check_all(root)
-    if not violations:
+    return parser.parse_args(argv)
+
+
+def run_cli(argv: list[str] | None = None) -> int:
+    """Parse args, print the gate verdict, and return a shell exit code."""
+    problems = check_all(Path(_parse_args(argv).root).resolve())
+    if not problems:
         print("workflow push-concurrency gate: OK")
         return 0
     print("workflow push-concurrency gate: FAIL", file=sys.stderr)
-    print(
-        "Each listed workflow runs on `push`, so a burst of pushes to the "
-        "same branch starts duplicate runs and only the newest matters. "
-        "Give it a top-level `concurrency:` block with "
-        "`cancel-in-progress: true`, matching the group style used in "
-        "actionlint.yml and brew-ci.yml.",
-        file=sys.stderr,
-    )
-    for line in violations:
-        print(f"  {line}", file=sys.stderr)
+    print(BANNER, file=sys.stderr)
+    print("\n".join(f"  {v}" for v in problems), file=sys.stderr)
     return 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(run_cli())
