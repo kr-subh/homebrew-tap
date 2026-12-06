@@ -42,7 +42,7 @@ start.sh pin, so the README/formula disagreement was itself unguarded
 until the pin was repaired by hand"``). This module closes that named
 gap.
 
-Pure text scans of the checked-in ``Formula/`` and ``README.md`` — no
+Pure text scans of the checked-in ``Formula/`` and ``README.md`` - no
 network, no ``brew`` execution, no Actions API access. Runs as part of
 the existing ``scripts/test_*.py`` discovery
 (``scripts/unittest_summary.sh`` from
