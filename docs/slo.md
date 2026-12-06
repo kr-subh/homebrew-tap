@@ -107,10 +107,15 @@ for all three formulae, on macOS and Linux, amd64 and arm64.
   `Formula/**` changes.** `goreleaserbot` pushes formula updates directly to
   `main` on every upstream release, with no associated PR or review (originally
   flagged in [#414](https://github.com/kubestellar/homebrew-tap/issues/414),
-  now closed — this contradicts `.github/branch-protection-policy.md`'s
-  stated "only maintainers via PR merge" rule, and the remaining
-  branch-protection action item is tracked in
-  [#678](https://github.com/kubestellar/homebrew-tap/issues/678)).
+  now closed). This remains a deliberate, documented exception rather than an
+  open action item: `main` is protected with the two required CI contexts
+  (`brew-ci gate`, `unit tests + drift check`), force-push/deletion disabled,
+  and `enforce_admins: false` as the scoped bypass that admits the bot's
+  admin-PAT formula pushes, applied by the repo admin on 2026-10-09 and
+  recorded in [#678](https://github.com/kubestellar/homebrew-tap/issues/678)
+  (see `.github/branch-protection-policy.md` and
+  [`runbooks/apply-main-branch-protection.md`](../runbooks/apply-main-branch-protection.md)
+  for the applied shape).
   `brew-ci.yml`'s `on: push` run for
   that commit is the first automated check it receives, and it runs *after*
   the change is already live to `brew install`/`brew upgrade` — so "Time to
@@ -310,37 +315,32 @@ for all three formulae, on macOS and Linux, amd64 and arm64.
   `SHELL_COVERAGE_SUMMARY`, `VALIDATE_FORMULAE_SUMMARY`,
   `VERIFY_RELEASE_ARTIFACTS_SUMMARY`) already emitted one, so a reader
   grepping `SUMMARY:` across the job log got six records and a gap.
-- **Burst-patrol health** will have the matching structured-summary
-  record for the patrol itself once the workflow step that invokes it
-  lands: `scripts/startup_failure_patrol.sh` (tested in
+- **Burst-patrol health** has the matching structured-summary record
+  for the patrol itself: `scripts/startup_failure_patrol.sh` (tested in
   `scripts/test_startup_failure_patrol.sh`) gained a `patrol-summary`
   mode that emits a bounded `PATROL_SUMMARY:` line
   (status/run_count/lookback_hours/action — no exporter, no external
   data flow) via `scripts/lib_emit_summary.sh`, the bash owner of the
-  shared `'<PREFIX>: {json}'` contract. The record distinguishes a
-  clean window (`pass`, count 0) from a detected burst (`burst`, the
-  detected count and whether an issue was filed or commented on) from a
-  failed query (`query_error`, run_count `unknown` — never a clean
-  zero — and exit 1), so a green patrol run leaves a grep-able outcome
-  behind and a dead query cannot read as a clean window. **The mode is
-  not yet invoked by any workflow**: `startup-failure-patrol.yml` still
-  calls only `list-runs` and `patrol-body`, so no `PATROL_SUMMARY:`
-  line appears in a patrol run's log until the
-  `if: always()` `patrol-summary` step is added to
-  `.github/workflows/startup-failure-patrol.yml` (the step is
-  specified in #839; that edit needs workflows-write access this
-  change's author did not have). Until then, this entry describes the
-  script's contract, not a live observability record — grep for
-  `PATROL_SUMMARY:` and you will find only the test suite. The patrol
-  is the only detector for the
+  shared `'<PREFIX>: {json}'` contract, and
+  `.github/workflows/startup-failure-patrol.yml` invokes it from its
+  final `if: always()` step (#839), so the record appears on every exit
+  path and its `action` field can report what the workflow actually did
+  (filed an issue, commented, or neither). The record distinguishes a
+  clean window (`pass`,
+  count 0) from a detected burst (`burst`, the detected count and
+  whether an issue was filed or commented on) from a failed query
+  (`query_error`, run_count `unknown` — never a clean zero — and
+  exit 1), so a green patrol run leaves a grep-able outcome behind and
+  a dead query cannot read as a clean window; the `PATROL_STATUS`
+  expression keys on the list step's outcome rather than its count for
+  exactly that reason. The patrol is the only detector for the
   `pull_request_target` `startup_failure` burst class (the gap entry
   below records why no `workflow_run` arm can serve), so its own
   outcome record closes the same every-sibling-emits-one gap the
-  fuzz/brew-ci/unittest/jscpd records closed for their steps once
-  wired. The `list-runs` and `patrol-body` modes stay stdout-only
-  unchanged (the workflow captures the former in a command
-  substitution and greps it for the run count; the latter's stdout
-  becomes the issue body).
+  fuzz/brew-ci/unittest/jscpd records closed for their steps. The
+  `list-runs` and `patrol-body` modes stay stdout-only unchanged (the
+  workflow captures the former in a command substitution and greps it
+  for the run count; the latter's stdout becomes the issue body).
 - **Alert-canary health** will have the matching structured-summary record
   for the canary itself once the workflow step that invokes it lands:
   `scripts/workflow_failure_notify.sh` (tested in
@@ -419,6 +419,26 @@ for all three formulae, on macOS and Linux, amd64 and arm64.
   gate aggregates every `uses:` SHA pin per action across all workflow
   files and fails on any disagreement; floating tags remain
   Scorecard's concern, not this gate's.
+- **Workflow-lint health** also has a parity gate for the two copies of
+  each PR-relevant path list: `brew-ci.yml` and `validate-formulae.yml`
+  each carry the same list twice — the `on.push.paths` filter that
+  decides whether a push to `main` re-runs the workflow, and the
+  `dorny/paths-filter` `filters: |` block whose `any` output the
+  `detect-changes` job uses to decide whether the main job runs on a
+  `pull_request`. Nothing kept the two hand-synced copies equal: the
+  drift already fired twice (#722 grew `push.paths` without the dorny
+  list, and #731 filed the same two entries for the dorny half), and a
+  third one-sided edit would again let a PR that touches only a
+  brew-relevant helper skip `brew audit + install smoke test` on its
+  own PR. `scripts/check_workflow_paths.py --pr-filter-parity` (same
+  module as the path-filter gate, tested in
+  `scripts/test_check_workflow_paths.py`) fails with a
+  `workflow PR-filter parity gate: FAIL` banner while the two lists in
+  one workflow disagree, naming each side's extra entries; the
+  coverage gate and the parity gate are two modes of one script, so
+  the parity check needs its own `run:` line in the `workflow-paths`
+  job of `actionlint.yml` (a `.github/workflows/` edit this change
+  cannot push; the exact line is in the issue).
 - **Alert-coverage gap for `pull_request_target` `startup_failure` bursts
   (was unalerted; now patrolled):** correlated
   `pull_request_target` `startup_failure` bursts (all four such workflows
@@ -473,12 +493,21 @@ for all three formulae, on macOS and Linux, amd64 and arm64.
   of a burst is only as complete as its own run cadence — every day the
   patrol does not run (a failed run, a dead schedule, a fix awaiting the
   next cron) permanently drops that day's pre-~06:13 UTC runs from every
-  future window. On 2026-12-05 the patrol's only scheduled run to date
-  failed before its first step (mistyped action pin, #842) and the fix
+  future window. On 2026-12-05 the patrol's first scheduled run failed
+  before its first step (mistyped action pin, #842) and the fix
   (PR #843) was not followed by a `workflow_dispatch` run, so the last 17
   in-class runs of the 2026-12-04 outage will never appear in any
-  auto-filed burst issue. The runbook's Closing the Loop section now
-  carries the dispatch-and-verify rule that prevents a recurrence.
+  auto-filed burst issue. The patrol's first completed run (2026-12-06
+  08:19 UTC, filing #867) then demonstrated both halves of the property
+  in one day: it detected the live recurrence (112 in-class runs across
+  17 branches, still externally correlated), and it also showed what the
+  missing dispatch cost: the 65 in-class runs between the #843 fix and
+  that cron sat unwatched by the only detector for ~19.5 hours because
+  the fix was again left to the next cron rather than dispatched (the
+  runbook's 2026-12-06 recurrence record carries both figures). The
+  runbook's Closing the Loop section carries the dispatch-and-verify
+  rule that prevents a recurrence; the 2026-12-06 event is its first
+  recorded violation.
 - **Alert-coverage gap for weekly workflows that stop running (was
   unwatched; script half landed, wiring pending):** four workflows in
   this repository run on a weekly cron — `codeql.yml` (Mon 04:00 UTC),
