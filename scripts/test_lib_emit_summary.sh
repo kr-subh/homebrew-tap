@@ -164,6 +164,58 @@ assert_eq "step-summary-stdout-unchanged" "$out" 'FUZZ_SUMMARY: {"status":"failu
   && echo "OK (step-summary-stdout-unchanged)"
 
 # ---------------------------------------------------------------------------
+# Case 8b: hostile markdown metacharacters in a step-summary value are
+# escaped with the strong md_escape_field rule (#847, folded variant):
+# a value carrying backtick, brackets, & or angle brackets must render as
+# entity-escaped literal characters, never as live link syntax or a code
+# span breakout, in the table every CI run shows on its Summary page.
+# Benign values stay byte-identical (no over-escaping).
+# ---------------------------------------------------------------------------
+hostile_file="$work_dir/hostile_step_summary.md"
+GITHUB_STEP_SUMMARY="$hostile_file" emit_ci_summary T \
+  note:str='a`b [x](https://evil.example) <&> c|d' >/dev/null
+hostile_contents="$(cat "$hostile_file")"
+assert_contains "step-summary-hostile-escaped" "$hostile_contents" \
+  '| a&#96;b &#91;x&#93;(https://evil.example) &lt;&amp;&gt; c\|d |'
+assert_not_contains "step-summary-hostile-no-live-link" "$hostile_contents" \
+  '[x](https://evil.example)'
+assert_not_contains "step-summary-hostile-no-raw-backtick" "$hostile_contents" 'a`b'
+GITHUB_STEP_SUMMARY="$hostile_file" emit_ci_summary BREW_CI_SUMMARY \
+  status=success os=macos-14 formula_count=3 >/dev/null
+benign_contents="$(cat "$hostile_file")"
+assert_contains "step-summary-benign-unchanged" "$benign_contents" \
+  '| ✅ success | macos-14 | 3 |'
+echo "OK (step-summary-hostile)"
+
+# ---------------------------------------------------------------------------
+# Case 8c: a value ending in a newline keeps that newline in the rendered
+# cell. md_escape_field is invoked through command substitution, which
+# strips trailing newlines, so _emit_summary_step_table splits the trailing
+# run off, escapes the body only, and re-appends the run — staying
+# byte-identical to the Python/Node twins, whose replace chains preserve
+# it (pinned by the trailing-newline rows in test_emit_summary_parity.py
+# and test_lib_emit_summary_parity.py). The values are built with $'...'
+# rather than "$(printf ...)" because command substitution would strip the
+# very newline under test. The full rendered block is compared byte-for-
+# byte because the cell spans two lines, which assert_contains's
+# line-oriented grep cannot express.
+# ---------------------------------------------------------------------------
+trailing_file="$work_dir/trailing_step_summary.md"
+trailing_value=$'x\n'
+GITHUB_STEP_SUMMARY="$trailing_file" emit_ci_summary T \
+  "note=$trailing_value" >/dev/null
+expected="$(printf '### T\n\n| Note |\n|--------|\n| x\n |')"
+assert_eq "step-summary-trailing-newline-kept" "$(cat "$trailing_file")" "$expected"
+trailing_value2=$'a`b\n\n'
+trailing_file2="$work_dir/trailing_step_summary2.md"
+GITHUB_STEP_SUMMARY="$trailing_file2" emit_ci_summary T \
+  "note=$trailing_value2" >/dev/null
+expected2="$(printf '### T\n\n| Note |\n|--------|\n| a&#96;b\n\n |')"
+assert_eq "step-summary-trailing-newline-escaped-then-kept" \
+  "$(cat "$trailing_file2")" "$expected2"
+echo "OK (step-summary-trailing-newline)"
+
+# ---------------------------------------------------------------------------
 # Case 9: md_escape_field — the shared markdown-escaping helper (#847).
 # Escapes & < > ` [ ] as HTML entities and | as \| so a field cannot
 # break out of a code span, split a table row or plant live link syntax

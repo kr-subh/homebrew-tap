@@ -167,6 +167,47 @@ class TestStepSummaryTableParity(unittest.TestCase):
         py_table = "\n".join(les.format_step_summary_table("T", {})) + "\n"
         self.assertEqual(node_table, py_table)
 
+    def test_hostile_values_stay_parity_identical(self):
+        # The strong markdown-escaping rule (#847, folded variant) must be
+        # the SAME strength in the Node owner as in Python and bash: a
+        # hostile value is escaped by both renderers byte-identically, so
+        # the Node owner cannot fork back to pipe-only escaping while the
+        # others carry the fix.
+        prefix = "JSCPD_RATCHET_SUMMARY"
+        fields = {
+            "status": "pass",
+            "note": "a`b [x](https://evil.example) <&> c|d",
+            "jscpd_version": "5.4.2",
+        }
+        with tempfile.NamedTemporaryFile("w", delete=False, suffix=".md") as f:
+            path = Path(f.name)
+        self.addCleanup(path.unlink)
+        node_table = _run_node_table(prefix, fields, path)
+        py_table = "\n".join(les.format_step_summary_table(prefix, fields)) + "\n"
+        self.assertEqual(node_table, py_table)
+        self.assertNotIn("[x](https://evil.example)", node_table)
+        self.assertNotIn("a`b", node_table)
+        self.assertIn("a&#96;b &#91;x&#93;(https://evil.example) &lt;&amp;&gt; c\\|d", node_table)
+
+    def test_trailing_newline_values_stay_parity_identical(self):
+        # Values ending in a newline must render byte-identically in the
+        # Node and Python owners (the bash owner's parity row lives in
+        # scripts/test_emit_summary_parity.py): the bash owner's
+        # command-substitution route strips trailing newlines, so the
+        # Python/Node replace chains are the reference behaviour the bash
+        # fix preserves. This row pins that neither twin drifts.
+        for note in ("x\n", "a\nb\n\n", "`x`\n", "\n"):
+            with self.subTest(note=note):
+                fields = {"status": "pass", "note": note, "jscpd_version": "5.4.2"}
+                with tempfile.NamedTemporaryFile("w", delete=False, suffix=".md") as f:
+                    path = Path(f.name)
+                self.addCleanup(path.unlink)
+                node_table = _run_node_table("JSCPD_RATCHET_SUMMARY", fields, path)
+                py_table = "\n".join(les.format_step_summary_table("JSCPD_RATCHET_SUMMARY", fields)) + "\n"
+                self.assertEqual(node_table, py_table)
+                expected_cell = note.replace("`", "&#96;")
+                self.assertIn(f"| ✅ pass | {expected_cell} | 5.4.2 |", node_table)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -189,6 +189,48 @@ class TestStepSummary(unittest.TestCase):
         lines = les.format_step_summary_table("T", {"status": "fail"})
         self.assertIn("| ❌ fail |", lines)
 
+    def test_format_table_escapes_markdown_metacharacters(self):
+        # The strong md_escape_field rule (#847, folded variant): a value
+        # cell carrying backtick, brackets, & or angle brackets renders as
+        # entity-escaped literal characters, so it cannot plant live link
+        # syntax or break out of the code span on the run Summary page.
+        # The bash owner's twin case lives in test_lib_emit_summary.sh
+        # (step-summary-hostile-*), and the parity suite pins the two.
+        lines = les.format_step_summary_table(
+            "T", {"status": "pass", "note": "a`b [x](https://evil.example) <&> c|d"}
+        )
+        self.assertIn(
+            "| ✅ pass | a&#96;b &#91;x&#93;(https://evil.example) &lt;&amp;&gt; c\\|d |",
+            lines,
+        )
+        self.assertNotIn("[x](https://evil.example)", "\n".join(lines))
+        self.assertNotIn("a`b", "\n".join(lines))
+
+    def test_format_table_keeps_trailing_newlines(self):
+        # md_escape_field is a plain replace chain here, so a value ending
+        # in a newline keeps it — this is the reference behaviour the bash
+        # owner's command-substitution route must preserve (its fix splits
+        # the trailing run off and re-appends it), pinned across owners by
+        # the trailing-newline parity rows in test_emit_summary_parity.py
+        # and test_lib_emit_summary_parity.py.
+        lines = les.format_step_summary_table("T", {"status": "pass", "note": "x\n"})
+        self.assertEqual(
+            lines,
+            ["### T", "", "| Status | Note |", "|--------|--------|", "| ✅ pass | x\n |", ""],
+        )
+        lines2 = les.format_step_summary_table(
+            "T", {"status": "pass", "note": "a`b\n\n"}
+        )
+        self.assertIn("| ✅ pass | a&#96;b\n\n |", lines2)
+
+    def test_format_table_benign_values_unchanged(self):
+        # No over-escaping: a benign value renders byte-identically, and
+        # the status icon prefix stays outside the escaping.
+        lines = les.format_step_summary_table(
+            "BREW_CI_SUMMARY", {"status": "success", "os": "macos-14", "n": 3}
+        )
+        self.assertIn("| ✅ success | macos-14 | 3 |", lines)
+
     def test_format_table_empty_fields_heading_only(self):
         self.assertEqual(les.format_step_summary_table("T_X", {}), ["### T x", "", ""])
 
