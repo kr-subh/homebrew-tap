@@ -4,10 +4,9 @@ r"""Drift tests for the 2026-12-06 patrol first-run recurrence record.
 The startup-failure patrol - the only detector for the
 ``pull_request_target`` ``startup_failure`` burst class - completed its
 first successful run ever on 2026-12-06 08:19:11 UTC (run 47627256495,
-``schedule`` event), 23 hours 59 minutes after its only prior run
-(2026-12-05 08:19:02Z, run 47498459354) failed at ``Set up job`` on the
-mistyped ``actions/checkout`` pin that #843 fixed at 12:48:51Z on
-2026-12-05.
+``schedule`` event), 24 hours after its only prior run (2026-12-05
+08:19:02Z, run 47498459354) failed at ``Set up job`` on the mistyped
+``actions/checkout`` pin that #843 fixed at 12:48:51Z on 2026-12-05.
 
 That first completed run is load-bearing for three facts the runbook and
 ``docs/slo.md`` now record, and these tests fail if any of them is
@@ -44,8 +43,17 @@ dropped or weakened:
 Standard-library ``unittest`` only; ``validate-formulae.yml`` picks the
 file up through ``scripts/unittest_summary.sh``'s ``test_*.py`` glob, so
 no wiring edit is needed for these assertions to run in CI.
+
+Multi-line phrases are pinned as whitespace-flexible regexes (the
+``\\s+``-joined ``_reflow_safe`` style documented in
+``scripts/test_patrol_fix_verification_doc_drift.py``) rather than
+literals with embedded newlines and indentation: a cosmetic re-wrap of
+either doc that only changes line breaks keeps the meaning and must not
+fail these tests, while dropping or rewording the pinned phrase still
+trips the assertion.
 """
 
+import re
 import unittest
 from pathlib import Path
 
@@ -53,6 +61,18 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 RUNBOOK = REPO_ROOT / "runbooks" / "scheduled-workflow-failure.md"
 SLO_DOC = REPO_ROOT / "docs" / "slo.md"
+
+
+def _reflow_safe(phrase: str) -> re.Pattern[str]:
+    """Compile a phrase into a whitespace-flexible regex pin (the
+    ``\\s+``-joined style of
+    ``scripts/test_patrol_fix_verification_doc_drift.py``): whitespace
+    runs become ``\\s+``, so a cosmetic re-wrap of the doc still
+    matches while dropping or rewording the phrase still trips the
+    assertion. Kept local (not imported) so this module stays
+    standalone-runnable like its siblings."""
+    return re.compile(r"\s+".join(re.escape(word) for word in phrase.split()))
+
 
 # The recurrence record subsection the 2026-12-06 event extends. The
 # 2026-12-04 record it names stays intact (its own drift suite pins it);
@@ -69,7 +89,24 @@ BURST_COUNT = "112 in-class runs"
 BURST_BRANCHES = "17 branches"
 SECOND_DISPATCH_GAP = "65 in-class runs"
 SIBLING_STILL_FAILING = "console-marketplace` at 06:53:08Z"
+# The unchanged-files half of the classification pin. The raw commit
+# hash/date phrase alone is satisfied verbatim by the carried-over
+# 2026-12-04 record's "Why it is not a local defect" section, so the
+# unique evidence of the 2026-12-06 re-derivation - the ``f81cce8``
+# affected-head example - is pinned alongside it; deleting the new
+# classification bullet leaves the old text still matching, which is
+# exactly the inheritance the test exists to prevent.
 WORKFLOW_FILES_UNCHANGED_SINCE = "bf2132a` (2026-11-10"
+AFFECTED_HEAD_EXAMPLE = "f81cce8"
+
+# docs/slo.md's companion sentence: the patrol coverage paragraph's
+# record of the first completed run and the burst issue it filed, pinned
+# as a reflow-safe regex (see the module docstring) rather than a
+# newline-embedded literal, so a cosmetic re-wrap of the SLO doc does
+# not fail the assertion while dropping the phrase still does.
+SLO_FIRST_COMPLETED_RUN_RE = _reflow_safe(
+    "first completed run (2026-12-06 08:19 UTC, filing #867)"
+)
 
 
 class PatrolFirstRunRecurrenceDocDriftTests(unittest.TestCase):
@@ -151,8 +188,15 @@ class PatrolFirstRunRecurrenceDocDriftTests(unittest.TestCase):
         # The 2026-12-04 record's classification ladder (signature +
         # sibling correlation + unchanged files) is the part an operator
         # re-runs on a recurrence; the record must show it was applied,
-        # not inherited.
-        for fact in (SIBLING_STILL_FAILING, WORKFLOW_FILES_UNCHANGED_SINCE):
+        # not inherited. AFFECTED_HEAD_EXAMPLE is unique to the new
+        # bullet: WORKFLOW_FILES_UNCHANGED_SINCE alone also appears
+        # verbatim in the carried-over 2026-12-04 record, so without the
+        # unique pin deleting the new bullet leaves the suite green.
+        for fact in (
+            SIBLING_STILL_FAILING,
+            WORKFLOW_FILES_UNCHANGED_SINCE,
+            AFFECTED_HEAD_EXAMPLE,
+        ):
             with self.subTest(fact=fact):
                 self.assertIn(
                     fact,
@@ -198,9 +242,12 @@ class PatrolFirstRunRecurrenceDocDriftTests(unittest.TestCase):
         )
 
     def test_slo_doc_records_the_first_completed_run(self):
-        self.assertIn(
-            "first completed run (2026-12-06\n  08:19 UTC, filing #867)",
+        # Pinned as a reflow-safe regex so a cosmetic re-wrap of the
+        # SLO doc (line breaks or list indentation only) does not fail
+        # the test; the words themselves are pinned exactly.
+        self.assertRegex(
             self.slo_text,
+            SLO_FIRST_COMPLETED_RUN_RE,
             "docs/slo.md's patrol coverage paragraph no longer records "
             "the patrol's first completed run and the burst issue it "
             "filed; an operator reading only the SLO doc should learn "
