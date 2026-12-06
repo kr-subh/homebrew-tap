@@ -129,8 +129,14 @@ assert_contains "weekly-stale argv --limit" "$argv" " --limit 1"
 assert_contains "weekly-stale argv --json" "$argv" " --json createdAt"
 
 # --- Case 2: fresh run — one verdict line, exit 0 ---
+# The fixture timestamp is captured once and reused at assertion time:
+# recomputing fresh_at races the wall clock across a second boundary
+# (fixture says 21:07:17Z, the second call says 21:07:18Z) and fails
+# the createdAt check. The script echoes the fixture verbatim, so one
+# capture serves both sites.
+fresh2="$(fresh_at 2)"
 stub2="$work_dir/stub2"
-make_stub_gh "$stub2" "[{\"createdAt\":\"$(fresh_at 2)\"}]" 0
+make_stub_gh "$stub2" "[{\"createdAt\":\"$fresh2\"}]" 0
 output=$(GH="$stub2/gh" REPOSITORY="kubestellar/homebrew-tap" \
   WEEKLY_FILE="codeql.yml" "$SCRIPT" weekly-stale 2>/dev/null)
 code=$?
@@ -138,7 +144,7 @@ assert_exit_code "weekly-stale fresh exit" 0 "$code"
 assert_contains "weekly-stale fresh verdict" "$output" "verdict=fresh"
 assert_contains "weekly-stale fresh age" "$output" "age_hours=2"
 assert_contains "weekly-stale fresh limit default" "$output" "limit_hours=228"
-assert_contains "weekly-stale fresh createdAt" "$output" "created_at=$(fresh_at 2)"
+assert_contains "weekly-stale fresh createdAt" "$output" "created_at=$fresh2"
 line_count=$(printf '%s\n' "$output" | wc -l | tr -d ' ')
 if [ "$line_count" = "1" ]; then
   echo "OK (weekly-stale fresh single line)"
