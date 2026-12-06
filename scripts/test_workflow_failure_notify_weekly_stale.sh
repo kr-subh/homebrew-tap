@@ -292,9 +292,16 @@ assert_contains "weekly-stale-body workflow_run reason" "$output" \
   'fires only on runs that complete'
 
 # --- Case 13: missing required env vars fail fast ---
+# `env -u` (not merely omitting the pair from the assignments) is what
+# makes this honest in CI: the GitHub Actions runner exports
+# GITHUB_SERVER_URL and GITHUB_RUN_ID into every step's environment, so
+# a loop that only skips the pair would find the runner's values
+# leaking through and the missing-var path would never be exercised.
+# The patrol-canary suite hits the same two vars with the same
+# `env -u GITHUB_*` shape for the same reason.
 for missing in WEEKLY_FILE REPOSITORY GITHUB_SERVER_URL GITHUB_RUN_ID \
   AGE_HOURS LIMIT_HOURS; do
-  env_args=()
+  env_args=(-u "$missing")
   for pair in WEEKLY_FILE="codeql.yml" \
     REPOSITORY="kubestellar/homebrew-tap" \
     GITHUB_SERVER_URL="https://github.com" \
