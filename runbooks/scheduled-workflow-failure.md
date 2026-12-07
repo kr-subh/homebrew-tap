@@ -61,6 +61,18 @@ rate limit, API) clears. Distinguish it from the **no-runs alarm** above,
 which surfaces as a filed issue (and a red run that filed it) and means the
 alert workflow really has not run in 24h.
 
+The count that step echoes is a **window count, not a page count**: the mode
+passes its 24h lookback server-side (`gh run list --created`, the Actions
+runs API's `created=` parameter — the same mechanism the patrol's `list-runs`
+uses) as well as in its jq filter, so the `Alert workflow runs since …: <N>`
+line counts runs inside the window rather than the newest 100 runs of any
+age. Before that landed, an active PR day (2026-12-07: 182 alert-workflow
+runs in 24h, every completed run of a watched workflow spawning one) made
+the echo read `100` — gh's `--limit 100` page ceiling, indistinguishable
+from a day with exactly 100 runs. The alarm decision (`> 0`) was never
+wrong, but the echoed count was; treat any count of exactly 100 on a busy
+day in an older run's log as a page ceiling, not a window count.
+
 The weekly workflows are covered by the canary's weekly-liveness half (the
 modes landed; the canary step that invokes them is pending): this runbook's
 alert fires only on `workflow_run` `completed` events, so a weekly-cron

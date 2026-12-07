@@ -18,11 +18,14 @@
 # Guards:
 #   patrol-canary-run-count:
 #     1. the mode calls `gh run list --repo <REPOSITORY> --workflow
-#        <PATROL_FILE> --limit 100 --json createdAt --jq '…'` — the
+#        <PATROL_FILE> --created >=<ISO> --limit 100 --json createdAt
+#        --jq '…'` — the
 #        patrol file, not the alert file, must be the watched workflow
 #        (counting the alert workflow's runs would report a healthy
 #        patrol while the patrol is dead — the exact false negative
-#        #837 filed);
+#        #837 filed), and --created bounds the page to the window at
+#        the API (the #846 page-ceiling class canary-run-count's fix
+#        closed there; the mirror keeps the same shape);
 #     2. the jq filter's window comparison and length projection are
 #        present in the recorded argv;
 #     3. a successful query prints exactly one `run_count=<N>` line;
@@ -127,6 +130,29 @@ assert_contains "patrol run-count argv --limit" "$argv" " --limit 100"
 assert_contains "patrol run-count argv --json" "$argv" " --json createdAt"
 assert_contains "patrol run-count argv window select" "$argv" "select(.createdAt >="
 assert_contains "patrol run-count argv length projection" "$argv" "| length"
+
+# --- Case 1b: the window is passed server-side, not only in jq (the
+# canary-run-count Case 1b contract, mirrored here): --created >=<ISO>
+# bounds the 100-run page to the window at the API, and its boundary
+# must equal the jq filter's boundary so the two layers state one
+# window. The patrol itself runs once a day today, but the mirror must
+# not re-open the #846 page-ceiling class for any watched file whose
+# run rate grows past the page.
+assert_contains "patrol run-count argv server-side window" "$argv" " --created >="
+if printf '%s' "$argv" | grep -qE -- ' --created >=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'; then
+  echo "OK (patrol run-count argv created ISO shape)"
+else
+  echo "FAIL (patrol run-count argv created ISO shape): --created value is not a UTC ISO timestamp: $argv"
+  fail_count=$((fail_count + 1))
+fi
+created_iso="$(printf '%s' "$argv" | sed -n 's/.* --created >=\([^ ]*\).*/\1/p')"
+jq_iso="$(printf '%s' "$argv" | sed -n 's/.*select(\.createdAt >= "\([^"]*\)").*/\1/p')"
+if [ -n "$created_iso" ] && [ "$created_iso" = "$jq_iso" ]; then
+  echo "OK (patrol run-count argv single window boundary)"
+else
+  echo "FAIL (patrol run-count argv single window boundary): --created $created_iso vs jq $jq_iso — the two window filters disagree"
+  fail_count=$((fail_count + 1))
+fi
 
 # --- Case 2: zero patrol runs still prints run_count=0 and exits 0 ---
 stub2="$work_dir/stub2"
