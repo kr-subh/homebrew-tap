@@ -36,6 +36,13 @@ Detection is deliberately on the wiring act, a non-comment line of
 the workflow carrying the mode flag, not on step names or env-var
 names, so any wiring shape that invokes the mode flips the state.
 
+Both doc pins are anchored to the parity entry's own subject on
+BOTH sides of the flip (#884): the un-anchored wired-branch pin
+matched the CANARY_SUMMARY entry's identical pending clause while
+that step is still genuinely unwired (#837), so the suite failed the
+day the parity wiring landed even though the parity bullet itself
+had flipped correctly.
+
 Only the standard library is used; the daily ``validate-formulae``
 run discovers this module through the same ``test_*.py`` glob as
 every other scripts/ suite, so it runs even on doc-only PRs that
@@ -77,17 +84,34 @@ def _reflow_safe(phrase: str) -> re.Pattern[str]:
     return re.compile(joined)
 
 
-SLO_PENDING_RE = _reflow_safe("The mode is not yet invoked by any workflow")
-RUNBOOK_PENDING_RE = _reflow_safe("the mode is not yet wired into the")
-
-# The SLO bullet's unwired clause is anchored to its parity-gate
-# subject so a false pass from another entry's pending clause (the
-# CANARY_SUMMARY and weekly-stale entries carry near-identical
-# wording) is impossible: the parity bullet must pair the clause with
-# the parity module's own invocation, not just any "not yet invoked"
-# sentence in the document.
-SLO_PARITY_CLAUSE_RE = _reflow_safe(
+# Both SLO pins are anchored to the parity-gate entry's own subject
+# (the `actionlint.yml` workflow-paths job) so a false result from
+# another entry's pending clause is impossible in either wiring
+# state: the CANARY_SUMMARY and weekly-stale entries of docs/slo.md
+# carry near-identical "The mode is not yet invoked by any workflow"
+# wording while their own steps stay unwired (#837, #839), and the
+# un-anchored wired-branch regex tripped on exactly that wording the
+# day the parity wiring landed (#884: the mode was wired, the parity
+# bullet dropped its clause, and the suite still failed on the
+# canary-summary entry's clause five headings away). Each pin must
+# pair the clause with the parity entry's own subject, not just any
+# "not yet invoked" sentence in the document.
+SLO_PENDING_RE = _reflow_safe(
     "The mode is not yet invoked by any workflow**: `actionlint.yml`'s"
+)
+SLO_PARITY_CLAUSE_RE = SLO_PENDING_RE
+
+# The runbook's pins are anchored the same way: the unwired wording
+# the step-10 entry carried named the `workflow-paths` job of
+# `actionlint` as where the mode does NOT run, and the wired-branch
+# pin pairs the pending clause with that subject so the patrol-canary
+# section's "the step is not yet wired into `alert-canary.yml`"
+# phrase (correct while #837's step is pending) cannot satisfy or
+# trip either branch. The reflow-safe words below are the pre-#883
+# step-10 sentence verbatim.
+RUNBOOK_PENDING_RE = _reflow_safe(
+    "the mode is not yet wired into the "
+    "`workflow-paths` job of `actionlint`"
 )
 
 # The pre-correction live-coverage claim in the runbook's step 10,
