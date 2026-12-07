@@ -75,7 +75,8 @@ class ParseArgsTests(unittest.TestCase):
             "scripts/coverage_gate.py,scripts/check_workflow_paths.py,"
             "scripts/check_workflow_timeouts.py,"
             "scripts/check_workflow_action_pins.py,"
-            "scripts/check_workflow_concurrency.py",
+            "scripts/check_workflow_concurrency.py,"
+            "scripts/lib_wiring_doc_drift.py",
         )
 
     def test_include_flag_overrides_default(self):
@@ -159,7 +160,8 @@ class MainGuardTests(unittest.TestCase):
             "scripts/coverage_gate.py,scripts/check_workflow_paths.py,"
             "scripts/check_workflow_timeouts.py,"
             "scripts/check_workflow_action_pins.py,"
-            "scripts/check_workflow_concurrency.py",
+            "scripts/check_workflow_concurrency.py,"
+            "scripts/lib_wiring_doc_drift.py",
             True,
         )
 
