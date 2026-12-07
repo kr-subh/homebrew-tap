@@ -30,6 +30,11 @@ patrol-liveness half):
 Detection is deliberately on the wiring act, invoking ``weekly-stale``
 on a non-comment line of the workflow, not on step names or env-var
 names, so any wiring shape that calls the tested mode flips the state.
+The non-comment line filter, the whitespace-flexible wording pins and
+the wiring-state read live in ``scripts/lib_wiring_doc_drift.py``,
+shared with the patrol-liveness and PR-filter-parity suites: two of
+those three grew byte-identical copies of the helpers, which the jscpd
+ratchet (baseline 0) rejects.
 
 Standard-library ``unittest`` only; ``validate-formulae.yml`` picks the
 file up through ``scripts/unittest_summary.sh``'s ``test_*.py`` glob,
@@ -39,39 +44,18 @@ paths filter skips.
 
 import re
 import unittest
-from pathlib import Path
 
-
-REPO_ROOT = Path(__file__).resolve().parent.parent
-SLO_DOC = REPO_ROOT / "docs" / "slo.md"
-RUNBOOK = REPO_ROOT / "runbooks" / "scheduled-workflow-failure.md"
-ALERT_CANARY = REPO_ROOT / ".github" / "workflows" / "alert-canary.yml"
+from lib_wiring_doc_drift import invocation_lines, read_wiring_state, reflow_safe
 
 # The wiring act: the step in alert-canary.yml must invoke the tested
-# mode. A comment-only mention would satisfy the naive regex; require
-# the mention to sit on a line that is not a YAML/bash comment.
+# mode. The non-comment filter, the doc-wording pins and the
+# wiring-state read come from lib_wiring_doc_drift, shared with the
+# patrol-liveness and PR-filter-parity suites (the byte-identical
+# copies the jscpd ratchet, baseline 0, rejects).
 _WEEKLY_STALE_MODE_RE = re.compile(r"weekly-stale\b")
 
-
-def _invocation_lines(workflow_text: str) -> list[str]:
-    """Return non-comment lines that name the weekly-stale mode."""
-    return [
-        line
-        for line in workflow_text.splitlines()
-        if _WEEKLY_STALE_MODE_RE.search(line)
-        and not line.lstrip().startswith("#")
-    ]
-
-
-# The not-yet-wired convention wording, pinned as whitespace-flexible
-# regexes so a cosmetic re-wrap keeps the same meaning and must not
-# fail these tests.
-def _reflow_safe(phrase: str) -> re.Pattern[str]:
-    return re.compile(r"\s+".join(re.escape(word) for word in phrase.split()))
-
-
-SLO_PENDING_RE = _reflow_safe("The modes are not yet invoked by any workflow")
-RUNBOOK_PENDING_RE = _reflow_safe("the canary step that invokes them is pending")
+SLO_PENDING_RE = reflow_safe("The modes are not yet invoked by any workflow")
+RUNBOOK_PENDING_RE = reflow_safe("the canary step that invokes them is pending")
 
 # The four weekly workflow files the docs and any future wiring step
 # must agree on, so the coverage claim cannot silently shrink to the
@@ -82,10 +66,11 @@ WEEKLY_FILES = ("codeql.yml", "scorecard.yml", "fuzz.yml", "actionlint.yml")
 class WeeklyStaleWiringDocDriftTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.slo_text = SLO_DOC.read_text(encoding="utf-8")
-        cls.runbook_text = RUNBOOK.read_text(encoding="utf-8")
-        cls.canary_text = ALERT_CANARY.read_text(encoding="utf-8")
-        cls.wired = bool(_invocation_lines(cls.canary_text))
+        state = read_wiring_state(_WEEKLY_STALE_MODE_RE)
+        cls.slo_text = state["slo_text"]
+        cls.runbook_text = state["runbook_text"]
+        cls.canary_text = state["canary_text"]
+        cls.wired = state["wired"]
 
     def test_wiring_state_is_decided_not_assumed(self):
         # The detector itself: either alert-canary.yml invokes the mode
@@ -95,7 +80,7 @@ class WeeklyStaleWiringDocDriftTests(unittest.TestCase):
         # regex. A rename must update this file in the same PR.
         if not self.wired:
             self.assertEqual(
-                _invocation_lines(self.canary_text),
+                invocation_lines(self.canary_text, _WEEKLY_STALE_MODE_RE),
                 [],
                 "alert-canary.yml appears to reference weekly-stale "
                 "only in comments; if the mode was renamed, update the "
