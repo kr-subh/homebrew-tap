@@ -61,6 +61,23 @@ rate limit, API) clears. Distinguish it from the **no-runs alarm** above,
 which surfaces as a filed issue (and a red run that filed it) and means the
 alert workflow really has not run in 24h.
 
+The weekly workflows are covered by the canary's weekly-liveness half (the
+modes landed; the canary step that invokes them is pending): this runbook's
+alert fires only on `workflow_run` `completed` events, so a weekly-cron
+workflow that stops triggering entirely (`codeql.yml`, `scorecard.yml`,
+`fuzz.yml`, `actionlint.yml` — disabled in the Actions UI, `schedule:`
+dropped in a refactor, or GitHub's 60-day scheduled-workflow inactivity
+auto-disable) produces zero events and zero signal. Until the canary step
+lands, treat the weekly workflows' non-arrival as unwatched: the manual
+backstop is to check each workflow's Actions page for a run in the last
+eight days (one week plus the 60h grace the landed mode allows). The
+`weekly-stale` / `weekly-stale-body` modes of
+`scripts/workflow_failure_notify.sh` (regression-tested in
+`scripts/test_workflow_failure_notify_weekly_stale.sh`) are the tested
+half the future canary step will call: one `verdict=fresh|stale` line per
+weekly workflow, a failed query fatal, a workflow with no runs at all
+reported stale with `age_hours=unknown` — never fresh.
+
 ## Immediate Triage
 
 1. Open the linked run from the auto-filed issue and read the failing step's
@@ -121,6 +138,35 @@ alert workflow really has not run in 24h.
    unreconciled version mix. Re-pin every occurrence to the same SHA and
    keep the `# vX.Y.Z` version comment in sync, as the banner's guidance
    line says.
+10. For a `workflow PR-filter parity gate: FAIL` banner (the gate mode
+   `scripts/check_workflow_paths.py --pr-filter-parity`; the banner and
+   remedy are real even though the wiring below is pending): one
+   workflow's `detect-changes` dorny paths-filter list and its
+   `on.push.paths` list disagree, meaning the two copies of the same
+   PR-relevance list that gate the main job for `pull_request` and
+   `push` events respectively. The banner names each side's extra
+   entries. Copy the missing entry to the list that lacks it (the
+   lists are meant to be identical; do not re-derive them). The drift
+   class is the #731 shape: a PR touching only a brew-relevant helper
+   skipped `brew audit + install smoke test` on its own PR.
+   **Where the mode runs today:** the mode is not yet wired into the
+   `workflow-paths` job of `actionlint`; that job runs only the
+   path-filter, job-timeout and action-pin gates, so this banner
+   cannot appear on a `path filters cover invoked files` run yet. It
+   is reachable today by running
+   `python3 scripts/check_workflow_paths.py --pr-filter-parity`
+   locally, and through `validate-formulae.yml`'s unit-test arm
+   (`test_repo_workflows_pass_parity_today`) wherever that workflow's
+   dorny filter matches. The one `run:` line that wires the mode into
+   the `workflow-paths` job (so a workflow-file-only PR, the exact
+   drift shape, cannot skip it) lives under `.github/workflows/`,
+   which this lane's token cannot push; the exact step text and the
+   tracker are in
+   [#869](https://github.com/kubestellar/homebrew-tap/issues/869).
+   Once the step lands, this paragraph's where-it-runs clause must be
+   dropped in the same PR
+   (`scripts/test_check_workflow_paths_pr_parity_wiring_doc_drift.py`
+   pins both directions).
 
 ## Known Recurring Failure Signatures
 
@@ -198,6 +244,51 @@ merged mid-burst (09:17:33Z), and after PR #811 merged at 12:04:01Z. The
 greeting and Copilot conveniences did not run on a single PR event in this
 repository all day, including on the PRs that fixed the very documentation
 of the outage.
+
+#### The burst recurred, and the patrol caught it (2026-12-06 recurrence record)
+
+The 2026-12-04 class recurred. The patrol - dead for its first day (the
+#842 pin failure, fixed 2026-12-05 12:48:51Z by PR #843) - completed its
+**first successful run ever** on 2026-12-06 at 08:19:11 UTC (schedule
+run [47627256495](https://github.com/kubestellar/homebrew-tap/actions/runs/47627256495)),
+and that run did its job: it filed
+[#867](https://github.com/kubestellar/homebrew-tap/issues/867) listing
+**112 in-class runs across 17 branches** in its 26-hour window (cross-validated
+against the Actions API: 96 + 16 runs between 2026-12-05T06:19:11Z and
+2026-12-06T08:19:11Z, zero successes). This is the patrol's first live
+detection, the event its test suite has been modelling.
+
+The classification was re-derived per the ladder above, not inherited:
+
+- **Same signature**: zero jobs (`GET .../runs/<id>/jobs` returns
+  `total_count: 0`), 404 on the run-logs endpoint, on every sampled run
+  (47618608089, 47608634716, 47602467974, all 2026-12-06).
+- **Still sibling-correlated**: every `kubestellar/*` sibling was still
+  failing `pull_request_target` runs `startup_failure` into the morning
+  of 2026-12-06 (`console-marketplace` at 06:53:08Z, `docs` at 07:27:53Z,
+  `kubestellar-mcp` at 07:02:08Z, `console-kb` at 07:10:15Z, `console` at
+  08:27:44Z), so the external condition on GitHub's privileged dispatch
+  path outlived the patrol's entire dead day.
+- **Still not repo-local**: the four workflow files are unchanged since
+  `bf2132a` (2026-11-10, #789) and the affected heads touch only
+  `scripts/` (e.g. `f81cce8`, the `architect/pr-filter-parity-866` head,
+  touches `scripts/check_workflow_paths.py` and its test only).
+
+The response ladder's step 2 (no workflow churn) applies unchanged.
+
+**The dispatch rule was violated a second time, and the cost is
+measured.** PR #843's fix landed 2026-12-05 12:48:51Z; no
+`workflow_dispatch` run followed; the patrol's next execution was the
+following day's cron, not a `workflow_dispatch`, so the burst ran another
+~19.5 hours with no detector: **65 in-class runs** in this repository
+between 2026-12-05T13:18:58Z and 2026-12-06T06:34:42Z stayed invisible
+to the only alert layer for the class, exactly the cost the Closing the
+Loop dispatch rule (landed in #854, 2026-12-05 22:23Z, *after* the fix it
+retrofits) exists to prevent. The rule's first live test was failed by
+the process that landed the fix, one day after the rule landed. When the
+next patrol fix merges, run
+`gh workflow run startup-failure-patrol.yml --repo kubestellar/homebrew-tap`
+- the record above is what waiting for the cron costs.
 
 ### Why it is not a local defect
 
@@ -334,6 +425,21 @@ done
 - **Do not close** the auto-filed issue until that passing run is confirmed —
   the workflow does not auto-close issues; a maintainer must close it once
   green.
+- **For a burst-tracking issue (`pull_request_target startup_failure
+  burst`), the all-clear is delivered, not inferred.** The close condition —
+  "the burst clears and a patrol window reports a clean pass" — used to have
+  no detector for its second half: every patrol step was skipped on a clean
+  window, so the issue waited forever for an all-clear the patrol never
+  posted. The patrol now posts that all-clear itself: when a window comes
+  back clean *and* a dedup issue is still open, its
+  `Comment resolution on existing issue for a clean window` step comments on
+  the issue (body rendered by the regression-tested
+  `startup_failure_patrol.sh clean-window-body` mode) naming the clean
+  window and this section's close condition. The patrol still does not
+  close the issue — a maintainer (or the verify-close lane) closes it with
+  that comment as the evidence, so ending an incident stays a human act. If
+  the burst recurs, the patrol comments or re-files within its next
+  26-hour window.
 - **Never put a closing keyword (`Fixes`/`Closes`/`Resolves`) for the
   auto-filed issue in the fix PR's body or commits.** GitHub applies the
   keyword the moment the PR merges into the default branch, which closes the
