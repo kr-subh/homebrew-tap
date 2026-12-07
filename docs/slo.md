@@ -508,6 +508,43 @@ for all three formulae, on macOS and Linux, amd64 and arm64.
   runbook's Closing the Loop section carries the dispatch-and-verify
   rule that prevents a recurrence; the 2026-12-06 event is its first
   recorded violation.
+- **Alert-coverage gap for weekly workflows that stop running (was
+  unwatched; script half landed, wiring pending):** four workflows in
+  this repository run on a weekly cron — `codeql.yml` (Mon 04:00 UTC),
+  `scorecard.yml` (Mon 06:00), `fuzz.yml` (Mon 08:00) and `actionlint.yml`
+  (Mon 12:00) — and the scheduled-workflow-failure alert fires only on
+  `workflow_run` `completed` events. A weekly workflow that stops
+  triggering entirely (disabled in the Actions UI, `schedule:` dropped in
+  a refactor, or GitHub's 60-day scheduled-workflow inactivity
+  auto-disable) produces zero events, so the alert cannot see it; the
+  canary's 24h liveness check watches only
+  `scheduled-workflow-failure-issue.yml` itself (and, once the #837
+  wiring lands, the patrol — both near-daily); and this document's
+  "fraction of scheduled runs that succeed" SLI is vacuous with no runs
+  in the denominator. A weekly period also means up to seven days of
+  blindness before a human could even suspect the loss. The historical
+  instance: `actionlint.yml`'s weekly schedule landed Sunday 2026-09-20
+  ([#517](https://github.com/kubestellar/homebrew-tap/pull/517)) and its
+  first scheduled run was 2026-09-28 — the missing Monday produced no
+  signal anywhere, and only a later audit reading the run history
+  noticed. `scripts/workflow_failure_notify.sh` gained the tested
+  `weekly-stale` / `weekly-stale-body` modes (pinned by
+  `scripts/test_workflow_failure_notify_weekly_stale.sh`, red-first
+  verified): `weekly-stale` resolves one weekly workflow's newest run of
+  any event and prints a single `verdict=fresh|stale  age_hours=<A>
+  limit_hours=<P+G>  created_at=<ISO>` line (period default 168h + 60h
+  grace; a failed query is fatal, exit 1, never a verdict; a workflow
+  with no runs at all prints `stale` with `age_hours=unknown`, never
+  fresh), and `weekly-stale-body` renders the single-line alarm body
+  carrying the weekly-cadence context. **The modes are not yet invoked
+  by any workflow**: the weekly-liveness step that calls them for each
+  of the four files lives under `.github/workflows/alert-canary.yml`
+  (the natural home: it is already the daily watchdog, and a
+  fresh-check on all four files costs four API calls in the same run),
+  which this change's author cannot push. Until that wiring lands, this
+  entry describes the script's contract, not a live check — grep a
+  canary run's log for `verdict=` and you will find only the test
+  suite.
 
 ## Recommendations (no backend configured)
 

@@ -52,6 +52,23 @@ rate limit, API) clears. Distinguish it from the **no-runs alarm** above,
 which surfaces as a filed issue (and a red run that filed it) and means the
 alert workflow really has not run in 24h.
 
+The weekly workflows are covered by the canary's weekly-liveness half (the
+modes landed; the canary step that invokes them is pending): this runbook's
+alert fires only on `workflow_run` `completed` events, so a weekly-cron
+workflow that stops triggering entirely (`codeql.yml`, `scorecard.yml`,
+`fuzz.yml`, `actionlint.yml` — disabled in the Actions UI, `schedule:`
+dropped in a refactor, or GitHub's 60-day scheduled-workflow inactivity
+auto-disable) produces zero events and zero signal. Until the canary step
+lands, treat the weekly workflows' non-arrival as unwatched: the manual
+backstop is to check each workflow's Actions page for a run in the last
+eight days (one week plus the 60h grace the landed mode allows). The
+`weekly-stale` / `weekly-stale-body` modes of
+`scripts/workflow_failure_notify.sh` (regression-tested in
+`scripts/test_workflow_failure_notify_weekly_stale.sh`) are the tested
+half the future canary step will call: one `verdict=fresh|stale` line per
+weekly workflow, a failed query fatal, a workflow with no runs at all
+reported stale with `age_hours=unknown` — never fresh.
+
 ## Immediate Triage
 
 1. Open the linked run from the auto-filed issue and read the failing step's
