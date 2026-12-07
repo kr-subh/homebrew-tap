@@ -277,6 +277,36 @@ next patrol fix merges, run
 `gh workflow run startup-failure-patrol.yml --repo kubestellar/homebrew-tap`
 - the record above is what waiting for the cron costs.
 
+#### The burst's second day, and the patrol's second firing (2026-12-07 record)
+
+The burst ran into a second day the patrol covered, and the patrol filed it:
+run [47779961955](https://github.com/kubestellar/homebrew-tap/actions/runs/47779961955)
+(2026-12-07 08:24 UTC, `success`) found **92 in-window runs
+across 17 branches** (26-hour lookback, i.e. from 2026-12-06 ~06:24 UTC) and, finding
+no open burst tracker (the Dec-6 one, #867, had been closed completed at
+06:11:38Z after its window's runs ended), auto-filed
+[#890](https://github.com/kubestellar/homebrew-tap/issues/890) as a fresh
+tracker. Per day inside the window: 51 on 2026-12-06, 41 on 2026-12-07
+through the 07:50:59Z event (the four dependabot bumps of that morning -
+`codeql-action`, `ruby/setup-ruby`, `Homebrew/actions/setup-homebrew`, and
+the `coverage` pip bump - each contributed a four-workflow set, PR #888's
+branch among them). Per workflow: PR Verifier 32, Copilot PR Automation 28,
+Greetings 16, AI Fix with Copilot 16. Still zero `pull_request_target`
+successes in this repository since 2026-11-30, and the four workflow files
+remain unchanged since `bf2132a` (2026-11-10).
+
+This firing is the patrol working as designed on its second live burst day:
+detecting, deduplicating on the stable title, and filing with the full
+per-run table when no open tracker exists (the same one-tracker-per-burst
+shape the Dec-6 firing demonstrated by commenting instead). The
+classification is unchanged (external, sibling-correlated - the same window
+produced `startup_failure` runs in every sibling `kubestellar/*`
+repository, e.g. `kubestellar-mcp` at 09:42Z and `console` at 09:07Z),
+so the response ladder's step 2 applies: no workflow churn. From this
+firing forward #890 is the running count record for the class in this
+repository; its dated patrol comments (or the clean-window all-clear the
+Closing the Loop section describes) are the tracker's continuation.
+
 ### Why it is not a local defect
 
 - The four workflow files are byte-identical between the failing head
