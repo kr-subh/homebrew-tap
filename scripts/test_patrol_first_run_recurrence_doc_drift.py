@@ -108,6 +108,20 @@ SLO_FIRST_COMPLETED_RUN_RE = _reflow_safe(
     "first completed run (2026-12-06 08:19 UTC, filing #867)"
 )
 
+# The 2026-12-07 second firing: the patrol's second live detection and
+# its first filing of a fresh tracker (the Dec-6 one, #867, had been
+# closed completed at 06:11:38Z, so no open tracker existed to comment
+# on). Pinned so the record cannot silently regress to a single-firing
+# framing, exactly the way the 2026-12-06 pins guard the first.
+RECURRENCE_2026_12_07_HEADING = (
+    "#### The burst's second day, and the patrol's second firing"
+    " (2026-12-07 record)"
+)
+SECOND_FIRING_RUN_ID = "47779961955"
+SECOND_FIRING_ISSUE = "#890"
+SECOND_FIRING_COUNT = "92 in-window runs"
+SECOND_FIRING_BRANCHES = "17 branches"
+
 
 class PatrolFirstRunRecurrenceDocDriftTests(unittest.TestCase):
     @classmethod
@@ -254,6 +268,45 @@ class PatrolFirstRunRecurrenceDocDriftTests(unittest.TestCase):
             "the patrol has detected a real burst, not only that it "
             "exists",
         )
+
+
+    # ------------------------------------------------------------------
+    # 4. The 2026-12-07 second firing (kubestellar/homebrew-tap#890).
+    # ------------------------------------------------------------------
+    def test_second_firing_heading_exists(self):
+        self.assertIn(
+            RECURRENCE_2026_12_07_HEADING,
+            self.runbook_text,
+            "the 2026-12-07 second-firing record subsection was renamed "
+            "or removed; without it the patrol's second live detection "
+            "(and the first one filed as a fresh tracker rather than a "
+            "comment) has no record in the runbook the burst issue's "
+            "body points readers at",
+        )
+
+    def test_second_firing_cites_the_run_and_issue(self):
+        for fact in (SECOND_FIRING_RUN_ID, SECOND_FIRING_ISSUE):
+            with self.subTest(fact=fact):
+                self.assertIn(
+                    fact,
+                    self.runbook_text,
+                    f"the 2026-12-07 record no longer cites {fact!r}; "
+                    "the run id and the auto-filed tracker are what "
+                    "make the second-firing claim checkable from the "
+                    "Actions API and the issue tracker",
+                )
+
+    def test_second_firing_pins_the_window_counts(self):
+        for fact in (SECOND_FIRING_COUNT, SECOND_FIRING_BRANCHES):
+            with self.subTest(fact=fact):
+                self.assertIn(
+                    fact,
+                    self.runbook_text,
+                    f"the 2026-12-07 record no longer pins {fact!r}; "
+                    "the run count and branch spread are the firing's "
+                    "sizing basis; update them only with re-verified "
+                    "API counts",
+                )
 
 
 if __name__ == "__main__":
