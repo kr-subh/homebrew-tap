@@ -127,6 +127,15 @@ jobs:
         # was the last bare one (#403/#626 covered the siblings).
         run: python3 scripts/check_workflow_concurrency.py
 
+      - name: Check push.paths and the dorny paths-filter stay identical
+        # Gate for #866: brew-ci.yml and validate-formulae.yml each carry
+        # the same PR-relevance list twice (on.push.paths for main pushes,
+        # the detect-changes dorny/paths-filter for pull_requests). The
+        # copies drifted twice (#722/#731, #830); this fails on the next
+        # one-sided edit, which actionlint sees because its own paths
+        # filter covers .github/workflows/**.
+        run: python3 scripts/check_workflow_paths.py --pr-filter-parity
+
       - name: Emit CI-observability summary
         if: always()
         env:

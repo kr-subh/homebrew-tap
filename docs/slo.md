@@ -465,27 +465,24 @@ for all three formulae, on macOS and Linux, amd64 and arm64.
   module as the path-filter gate, tested in
   `scripts/test_check_workflow_paths.py`) fails with a
   `workflow PR-filter parity gate: FAIL` banner while the two lists in
-  one workflow disagree, naming each side's extra entries. **The mode
-  is not yet invoked by any workflow**: `actionlint.yml`'s
-  `workflow-paths` job still runs only the path-filter, job-timeout
-  and action-pin gates, and `validate-formulae.yml`'s unit-test arm
-  runs the mode only where its dorny filter matches. The exact
-  PR shape that produces the drift (a workflow-file-only edit) skips
-  that arm, which is why the gate's home is the `workflow-paths` job.
-  The one `run:` line that wires it lives under
-  `.github/workflows/`, which this lane's token cannot push; the exact
-  step text and the tracker for landing it are in
+  one workflow disagree, naming each side's extra entries. The mode
+  is live CI coverage: the `workflow-paths` job of `actionlint.yml`
+  runs `scripts/check_workflow_paths.py --pr-filter-parity` (banner:
+  `workflow PR-filter parity gate: FAIL`), whose own `paths:` filter
+  covers `.github/workflows/**`, so a workflow-file-only PR — the
+  exact PR shape that produces the drift — runs it on its own PR.
+  `validate-formulae.yml`'s unit-test arm still runs the mode where
+  its dorny filter matches, and the mode can be reproduced locally
+  with `python3 scripts/check_workflow_paths.py --pr-filter-parity`.
+  The wiring landed per the spec folded into
   [#869](https://github.com/kubestellar/homebrew-tap/issues/869)
   (the script half and the folded spec landed in
   [#866](https://github.com/kubestellar/homebrew-tap/pull/866) and
   [#851](https://github.com/kubestellar/homebrew-tap/issues/851)).
-  Until the step lands, this entry describes the script's contract,
-  not a live CI check; reproduce it locally with
-  `python3 scripts/check_workflow_paths.py --pr-filter-parity`. The
-  docs' wording in this state is pinned in both directions by
+  The docs' wording is pinned in both directions by
   `scripts/test_check_workflow_paths_pr_parity_wiring_doc_drift.py`,
   the same discipline the weekly-stale and patrol-liveness entries
-  follow, so the wiring PR must drop this clause in the same change.
+  follow, so this clause tracks the wiring state.
 - **Alert-coverage gap for `pull_request_target` `startup_failure` bursts
   (was unalerted; now patrolled):** correlated
   `pull_request_target` `startup_failure` bursts (all four such workflows
