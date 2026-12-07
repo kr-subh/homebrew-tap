@@ -129,17 +129,35 @@ reported stale with `age_hours=unknown` — never fresh.
    unreconciled version mix. Re-pin every occurrence to the same SHA and
    keep the `# vX.Y.Z` version comment in sync, as the banner's guidance
    line says.
-10. For a `workflow PR-filter parity gate: FAIL` banner from the
-   `path filters cover invoked files` check (the `workflow-paths` job of
-   `actionlint`, which runs `scripts/check_workflow_paths.py
-   --pr-filter-parity`): one workflow's `detect-changes` dorny
-   paths-filter list and its `on.push.paths` list disagree — the two
-   copies of the same PR-relevance list that gate the main job for
-   `pull_request` and `push` events respectively. The banner names each
-   side's extra entries. Copy the missing entry to the list that lacks
-   it (the lists are meant to be identical; do not re-derive them). The
-   drift class is the #731 shape: a PR touching only a brew-relevant
-   helper skipped `brew audit + install smoke test` on its own PR.
+10. For a `workflow PR-filter parity gate: FAIL` banner (the gate mode
+   `scripts/check_workflow_paths.py --pr-filter-parity`; the banner and
+   remedy are real even though the wiring below is pending): one
+   workflow's `detect-changes` dorny paths-filter list and its
+   `on.push.paths` list disagree, meaning the two copies of the same
+   PR-relevance list that gate the main job for `pull_request` and
+   `push` events respectively. The banner names each side's extra
+   entries. Copy the missing entry to the list that lacks it (the
+   lists are meant to be identical; do not re-derive them). The drift
+   class is the #731 shape: a PR touching only a brew-relevant helper
+   skipped `brew audit + install smoke test` on its own PR.
+   **Where the mode runs today:** the mode is not yet wired into the
+   `workflow-paths` job of `actionlint`; that job runs only the
+   path-filter, job-timeout and action-pin gates, so this banner
+   cannot appear on a `path filters cover invoked files` run yet. It
+   is reachable today by running
+   `python3 scripts/check_workflow_paths.py --pr-filter-parity`
+   locally, and through `validate-formulae.yml`'s unit-test arm
+   (`test_repo_workflows_pass_parity_today`) wherever that workflow's
+   dorny filter matches. The one `run:` line that wires the mode into
+   the `workflow-paths` job (so a workflow-file-only PR, the exact
+   drift shape, cannot skip it) lives under `.github/workflows/`,
+   which this lane's token cannot push; the exact step text and the
+   tracker are in
+   [#869](https://github.com/kubestellar/homebrew-tap/issues/869).
+   Once the step lands, this paragraph's where-it-runs clause must be
+   dropped in the same PR
+   (`scripts/test_check_workflow_paths_pr_parity_wiring_doc_drift.py`
+   pins both directions).
 
 ## Known Recurring Failure Signatures
 
