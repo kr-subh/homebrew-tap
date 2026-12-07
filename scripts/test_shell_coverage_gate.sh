@@ -382,4 +382,42 @@ assert_exit_code "env-out-exit-0" 0 "$exit_code"
 assert_contains "env-out-honored" "$output" "\"report\":\"$env_out/" \
   "expected the summary's report field under SHELL_COVERAGE_OUT=$env_out. Got: $output"
 
+# 21. env -i + plain-bash child invocations must not silently vanish
+#     from the merged report (#741/#824's env-sanitizing variant). A
+#     test that runs its target as
+#     `env -i PATH=... bash "$SCRIPT"` strips kcov's child
+#     instrumentation (the wrapper in SHELL_COVERAGE_BASH is never
+#     consulted and env -i clears whatever kcov propagates through the
+#     environment), so whole suites read as measuring nothing of their
+#     target while every case in them passes — exactly how
+#     test_workflow_failure_notify_failed_jobs.sh (the whole
+#     failed-jobs mode, lines 292-323 of workflow_failure_notify.sh)
+#     and test_brew_ci_summary_brew_path.sh (the command -v brew arm,
+#     lines 59-60 of brew_ci_summary.sh) sat invisible in the merged
+#     report at 79.87% on run 47783607577. The gate cannot see through
+#     env -i, so it must at least refuse to hide the pattern: this case
+#     runs the gate over a probe test whose child invocation uses the
+#     unwrapped form and asserts the gate names the probe file in its
+#     stderr diagnostics, so the blind spot is greppable from the CI
+#     log instead of silent. (The three real suites were converted to
+#     "${SHELL_COVERAGE_BASH:-bash}" in the same change; this case
+#     keeps the regression from coming back with the next new suite.)
+tests21="$work_dir/tests21"
+mkdir -p "$tests21"
+probe21_prod="$tests21/prod_env_i_target.sh"
+printf '#!/usr/bin/env bash\necho probe21-ok\n' >"$probe21_prod"
+chmod +x "$probe21_prod"
+# The probe embeds its own target path, not "$1": the fake kcov runs the
+# test file the way real kcov does (no argv), so a "$1" spelling would
+# fail for a reason unrelated to what this case pins.
+# shellcheck disable=SC2016  # bash "$probe" must land literally in the generated probe script
+printf '#!/usr/bin/env bash\nenv -i PATH="/usr/bin:/bin" bash "%s"\n' "$probe21_prod" \
+  >"$tests21/test_env_i_plain_bash_probe.sh"
+chmod +x "$tests21/test_env_i_plain_bash_probe.sh"
+output=$(KCOV="$work_dir/kcov_logging" "$GATE" --tests-dir "$tests21" --min 0 --out "$work_dir/out21" 2>&1)
+exit_code=$?
+assert_exit_code "env-i-plain-bash-gate-exit-0" 0 "$exit_code"
+assert_contains "env-i-plain-bash-named" "$output" "test_env_i_plain_bash_probe.sh" \
+  "expected the gate's diagnostics to name the probe suite that invokes its target via env -i + plain bash. Got: $output"
+
 finish "shell_coverage_gate"

@@ -261,6 +261,27 @@ for tfile in "${test_files[@]}"; do
   else
     echo "PASS ($tname)"
   fi
+
+  # env -i + plain-bash blind-spot diagnostic (#741/#824's env-sanitizing
+  # variant, filed after run 47783607577): a test that runs its target as
+  # `env -i PATH=... bash "$SCRIPT"` strips kcov's child instrumentation
+  # (SHELL_COVERAGE_BASH is never consulted and env -i clears whatever
+  # kcov propagates through the environment), so the suite's target body
+  # reads as unmeasured in the merged report while every case in it
+  # passes. The gate cannot see through env -i after the fact, so it
+  # warns instead: any test file whose executable lines contain a child
+  # invocation spelling `bash "..."` on the same command line as env -i
+  # is named on stderr so the blind spot is greppable from the CI log.
+  # Comments are stripped first so a file that merely documents the
+  # pattern (as the converted suites do) is not flagged. Not a failure —
+  # the decision to convert a suite to "${SHELL_COVERAGE_BASH:-bash}"
+  # belongs to the suite's author, and legitimate `bash "$x"` uses that
+  # are NOT behind env -i (e.g. `PIP_COMPILE=... bash "$SCRIPT"`, which
+  # keeps the environment and stays visible to kcov) are deliberately
+  # not matched.
+  if sed 's/#.*$//' "$tfile" | grep -Eq 'env -i.*bash[[:space:]]+"'; then
+    echo "NOTE (env-i-bash-blindspot): $tfile invokes a child via 'env -i ... bash \"...\"' — that child is invisible to this gate (kcov's child instrumentation is stripped by env -i and the SHELL_COVERAGE_BASH wrapper is bypassed). Convert the invocation to \"\${SHELL_COVERAGE_BASH:-bash}\" \"\$SCRIPT\" so the suite's target is measured; see test_workflow_failure_notify_failed_jobs.sh for the converted shape." >&2
+  fi
 done
 
 if [ "$fail_count" -ne 0 ]; then
