@@ -23,6 +23,13 @@
 #           for that formula, so installed_count stays 0 even though
 #           INSTALLED_FORMULAE is nonempty.
 #
+# Case 3's child invocation runs the script through
+# `${SHELL_COVERAGE_BASH:-bash}` (expanded before `env -i` clears the
+# environment) so the shell coverage gate can see into that child. A
+# plain `bash` there strips kcov's child instrumentation and the whole
+# case reads as uncovered in the merged report while passing - the
+# env-sanitizing variant of the #741/#824 child blind spot.
+#
 # Usage: scripts/test_brew_ci_summary_branches.sh
 # Exit status: 0 if all assertions pass, 1 otherwise.
 
@@ -78,7 +85,7 @@ check_summary "empty-FORMULA_DIR" "$output" "$exit_code" 0 0 0
 one_dir="$work_dir/one-formula"
 make_fake_formulae "$one_dir" foo
 output=$(env -i PATH="/usr/bin:/bin" FORMULA_DIR="$one_dir" \
-  JOB_STATUS="failure" MATRIX_OS="ubuntu-latest" bash "$SCRIPT" 2>&1)
+  JOB_STATUS="failure" MATRIX_OS="ubuntu-latest" "${SHELL_COVERAGE_BASH:-bash}" "$SCRIPT" 2>&1)
 exit_code=$?
 # JOB_STATUS=failure -> expected exit 1. installed_count should be 0
 # because brew is not on PATH and INSTALLED_FORMULAE was not set.
