@@ -273,14 +273,14 @@ for tfile in "${test_files[@]}"; do
   # invocation spelling `bash "..."` on the same command line as env -i
   # is named on stderr so the blind spot is greppable from the CI log.
   # Comments are stripped first so a file that merely documents the
-  # pattern (as the converted suites do) is not flagged. Not a failure —
+  # pattern (as the converted suites do) is not flagged. Not a failure -
   # the decision to convert a suite to "${SHELL_COVERAGE_BASH:-bash}"
   # belongs to the suite's author, and legitimate `bash "$x"` uses that
   # are NOT behind env -i (e.g. `PIP_COMPILE=... bash "$SCRIPT"`, which
   # keeps the environment and stays visible to kcov) are deliberately
   # not matched.
   if sed 's/#.*$//' "$tfile" | grep -Eq 'env -i.*bash[[:space:]]+"'; then
-    echo "NOTE (env-i-bash-blindspot): $tfile invokes a child via 'env -i ... bash \"...\"' — that child is invisible to this gate (kcov's child instrumentation is stripped by env -i and the SHELL_COVERAGE_BASH wrapper is bypassed). Convert the invocation to \"\${SHELL_COVERAGE_BASH:-bash}\" \"\$SCRIPT\" so the suite's target is measured; see test_workflow_failure_notify_failed_jobs.sh for the converted shape." >&2
+    echo "NOTE (env-i-bash-blindspot): $tfile invokes a child via 'env -i ... bash \"...\"' - that child is invisible to this gate (kcov's child instrumentation is stripped by env -i and the SHELL_COVERAGE_BASH wrapper is bypassed). Convert the invocation to \"\${SHELL_COVERAGE_BASH:-bash}\" \"\$SCRIPT\" so the suite's target is measured; see test_workflow_failure_notify_failed_jobs.sh for the converted shape." >&2
   fi
 done
 

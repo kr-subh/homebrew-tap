@@ -389,7 +389,7 @@ assert_contains "env-out-honored" "$output" "\"report\":\"$env_out/" \
 #     instrumentation (the wrapper in SHELL_COVERAGE_BASH is never
 #     consulted and env -i clears whatever kcov propagates through the
 #     environment), so whole suites read as measuring nothing of their
-#     target while every case in them passes — exactly how
+#     target while every case in them passes - exactly how
 #     test_workflow_failure_notify_failed_jobs.sh (the whole
 #     failed-jobs mode, lines 292-323 of workflow_failure_notify.sh)
 #     and test_brew_ci_summary_brew_path.sh (the command -v brew arm,

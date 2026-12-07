@@ -43,7 +43,7 @@
 # children. Without it, `env -i PATH=... bash "$SCRIPT"` strips kcov's
 # child instrumentation and the entire `command -v brew` arm this file
 # exists to exercise reads as uncovered in the merged report while every
-# case here passes — the env-sanitizing variant of the #741/#824 child
+# case here passes - the env-sanitizing variant of the #741/#824 child
 # blind spot.
 #
 # Usage: scripts/test_brew_ci_summary_brew_path.sh

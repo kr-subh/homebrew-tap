@@ -29,7 +29,7 @@
 # environment) so the shell coverage gate can see into this suite's
 # children. Without it, `env -i PATH=... bash "$SCRIPT"` strips kcov's
 # child instrumentation and the entire failed-jobs mode body reads as
-# uncovered in the merged report while every case here passes — the
+# uncovered in the merged report while every case here passes - the
 # env-sanitizing variant of the #741/#824 child blind spot.
 #
 # Usage: scripts/test_workflow_failure_notify_failed_jobs.sh

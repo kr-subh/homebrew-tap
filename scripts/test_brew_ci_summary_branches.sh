@@ -27,7 +27,7 @@
 # `${SHELL_COVERAGE_BASH:-bash}` (expanded before `env -i` clears the
 # environment) so the shell coverage gate can see into that child. A
 # plain `bash` there strips kcov's child instrumentation and the whole
-# case reads as uncovered in the merged report while passing — the
+# case reads as uncovered in the merged report while passing - the
 # env-sanitizing variant of the #741/#824 child blind spot.
 #
 # Usage: scripts/test_brew_ci_summary_branches.sh
