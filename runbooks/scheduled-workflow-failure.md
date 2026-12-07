@@ -458,10 +458,11 @@ done
   the burst recurs, the patrol comments or re-files within its next
   26-hour window.
 - **Never put a closing keyword (`Fixes`/`Closes`/`Resolves`) for the
-  auto-filed issue in the fix PR's body or commits.** GitHub applies the
-  keyword the moment the PR merges into the default branch, which closes the
-  issue with no green run at all — the rule above is then violated by
-  automation before any human can apply it. That is not hypothetical: PR
+  auto-filed issue in ANY PR's body or commits - fix, record, or docs.**
+  GitHub applies the keyword the moment the PR merges into the default
+  branch, which closes the issue with no green run at all — the rule above
+  is then violated by automation before any human can apply it. That is
+  not hypothetical: PR
   [#843](https://github.com/kubestellar/homebrew-tap/pull/843) closed
   `Workflow failure: Startup Failure Patrol` (#842) with `Fixes #842` two
   seconds after merging and two seconds *before* the `actionlint` push run
@@ -470,6 +471,37 @@ done
   instead and close it manually once the passing run exists (the
   half-fix-closes-the-tracker pattern this rule guards against is the same
   one the 2026-01-29 clobber postmortem records under What Went Poorly).
+- **The 2026-12-07 morning widened that rule's scope: all three close kinds
+  violated the burst-tracker contract while the burst was verifiably
+  live.** A *fix* PR's keyword (#879's `Fixes #867`, whose own body said
+  "the issue stays open until a real clean window delivers the
+  all-clear") closed #867 at 02:07:14Z - the keyword outran the PR's
+  stated intent at merge time, and the rule it violated landed in that
+  same PR. A *record* PR's keyword (#893's `Closes #890`, documenting the
+  patrol's second firing) closed #890 at 11:23:15Z with 83 in-class runs
+  already in the window and the newest four minutes old; a record PR
+  changes no code, so its keyword closes the tracker with no run of
+  anything to justify it. And a direct close with no all-clear comment
+  closed #867 again at 06:11:38Z, minutes after a reopen comment had
+  documented 82 in-window runs. The cost is structural, not cosmetic:
+  every premature close of an open tracker forces the patrol to file a
+  *fresh* issue rather than comment on the existing one (#867 closed
+  06:11:38Z, re-filed as #890 at 08:24:03Z by the same patrol), and the
+  clean-window all-clear the closed issue was waiting for lands on a dead
+  timeline no maintainer is watching.
+- **The close event itself is audited, not just trusted.**
+  `scripts/check_burst_tracker_closes.py` re-derives the contract
+  post-hoc: for each closed issue matching the burst-tracker title, a
+  close is compliant only when the issue's own timeline carries the
+  patrol's clean-window all-clear comment (the `## Clean window:
+  pull_request_target startup_failure burst` heading the tested
+  `clean-window-body` mode renders) - a close with no all-clear comment
+  is reported as a contract violation with the evidence, whatever closed
+  it (keyword or hand). Its pure classification logic runs in CI via the
+  `unittest_summary.sh` glob (fixtures, no network); the live `--audit`
+  mode reads the real tracker timeline and is specified to run from the
+  patrol workflow after a workflows-capable lane wires it (the same
+  hand-off shape the parity gate and the canary steps used).
 - **For a `Startup Failure Patrol` failure specifically, "passes on `main`"
   means a completed patrol run, not a green lint gate.** The patrol has a
   `workflow_dispatch` trigger precisely so a fix can be verified without

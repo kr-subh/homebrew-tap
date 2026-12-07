@@ -79,9 +79,14 @@ def _reflow_safe(phrase: str) -> re.Pattern[str]:
 
 
 # The three Closing-the-Loop rules, in the phrasings the section uses.
+# Rule 1's phrasing was widened on 2026-12-07 (#897) from "the fix PR's
+# body or commits" to "ANY PR's body or commits - fix, record, or docs"
+# after a record PR's keyword and a direct close both violated the
+# contract while the burst was live; the pin follows the widened text.
 NO_CLOSING_KEYWORD_RULE_RE = _reflow_safe(
     "**Never put a closing keyword (`Fixes`/`Closes`/`Resolves`) for the "
-    "auto-filed issue in the fix PR's body or commits.**"
+    "auto-filed issue in ANY PR's body or commits - fix, record, or "
+    "docs.**"
 )
 CLOSING_KEYWORD_INSTANCE_RE = _reflow_safe("two seconds after merging")
 DISPATCH_VERIFICATION_RULE_RE = _reflow_safe(
@@ -97,6 +102,27 @@ WINDOW_INSTANCE_RE = _reflow_safe("17 in-class runs from 2026-12-04 15:39Z")
 
 # docs/slo.md's companion sentence (the patrol coverage bullet).
 SLO_WINDOW_SENTENCE_RE = _reflow_safe("measured **from run time**")
+
+# Rule 1's 2026-12-07 scope widening (#897): the keyword ban covers ANY
+# PR kind (fix, record, docs), the morning's three premature closes are
+# cited beside the #843/#842 instance, and the close event itself is
+# audited by scripts/check_burst_tracker_closes.py.
+WIDENED_RULE_RE = _reflow_safe(
+    "auto-filed issue in ANY PR's body or commits - fix, record, or docs.**"
+)
+RECORD_PR_INSTANCE_RE = _reflow_safe(
+    "A *record* PR's keyword (#893's `Closes #890`, documenting the"
+)
+RECORD_PR_EVIDENCE_RE = _reflow_safe(
+    "with 83 in-class runs already in the window and the newest four"
+)
+DIRECT_CLOSE_INSTANCE_RE = _reflow_safe(
+    "a direct close with no all-clear comment closed #867 again at"
+)
+AUDIT_SCRIPT_RULE_RE = _reflow_safe(
+    "The close event itself is audited, not just trusted.**"
+)
+AUDIT_SCRIPT_NAME = "check_burst_tracker_closes.py"
 
 _DISPATCH_TRIGGER_RE = re.compile(r"^\s*workflow_dispatch:\s*$", re.MULTILINE)
 
@@ -228,6 +254,56 @@ class PatrolFixVerificationDocDriftTests(unittest.TestCase):
             "26-hour lookback is measured from run time; the SLO doc "
             "and the runbook's Closing the Loop section must agree on "
             "the window property",
+        )
+
+    # ------------------------------------------------------------------
+    # Rule 1's 2026-12-07 scope widening (#897): three premature closes
+    # of live burst trackers, and the close-event audit that observes
+    # them. The original keyword ban read as scoped to fix PRs; two of
+    # the three violations came from other PR kinds and one from a
+    # direct close, so the pins below keep the widened scope and the
+    # audit's existence from being quietly narrowed away.
+    # ------------------------------------------------------------------
+    def test_keyword_rule_covers_any_pr_kind(self):
+        self.assertRegex(
+            self.runbook_text,
+            WIDENED_RULE_RE,
+            "the closing-keyword rule was narrowed back to fix PRs; the "
+            "2026-12-07 closes came from a record PR's keyword and a "
+            "direct close, both outside the fix-PR reading",
+        )
+
+    def test_widened_rule_cites_the_record_pr_instance(self):
+        # A record PR changes no code, so its keyword closes the
+        # tracker with no run of anything to justify it; the instance
+        # is what makes the widening non-hypothetical.
+        self.assertRegex(self.runbook_text, RECORD_PR_INSTANCE_RE)
+        self.assertRegex(
+            self.runbook_text,
+            RECORD_PR_EVIDENCE_RE,
+            "the record-PR instance no longer carries its measured "
+            "evidence (83 in-window runs, newest four minutes before "
+            "the close); without the counts the instance reads as "
+            "theoretical",
+        )
+
+    def test_widened_rule_cites_the_direct_close_instance(self):
+        # The close kind no keyword can explain: nothing observed the
+        # 06:11:38Z close of #867 at all. Keep the instance with the
+        # rule so the audit's reason for existing stays grounded.
+        self.assertRegex(self.runbook_text, DIRECT_CLOSE_INSTANCE_RE)
+
+    def test_rule_names_the_close_event_audit(self):
+        # The rule text now points at the audit script that observes
+        # close events; if the pointer is dropped the audit becomes an
+        # orphaned script nothing routes readers to.
+        self.assertRegex(self.runbook_text, AUDIT_SCRIPT_RULE_RE)
+        self.assertIn(
+            AUDIT_SCRIPT_NAME,
+            self.runbook_text,
+            "the Closing the Loop section no longer names "
+            "check_burst_tracker_closes.py; the close-event audit and "
+            "the rule that cites it must move together",
         )
 
 
