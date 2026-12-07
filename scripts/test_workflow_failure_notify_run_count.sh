@@ -33,9 +33,13 @@
 #
 # Guards:
 #   1. the mode calls `gh run list --repo <REPOSITORY> --workflow
-#      <ALERT_FILE> --limit 100 --json createdAt --jq '…'` — dropping
-#      --workflow would count every workflow's runs, and dropping
-#      --limit would cap the window check at gh's default of 20;
+#      <ALERT_FILE> --created >=<ISO> --limit 100 --json createdAt
+#      --jq '…'` — dropping --workflow would count every workflow's
+#      runs, dropping --limit would cap the window check at gh's
+#      default of 20, and dropping --created would spend the 100-run
+#      page on runs of any age (the #846 page-ceiling class: on an
+#      active day the watched alert workflow produced 182 runs in 24h
+#      and the count read 100, a page ceiling, not a window count);
 #   2. the jq filter's window comparison (`select(.createdAt >= …)`) and
 #      `| length` projection are both present in the recorded argv;
 #   3. a successful query prints exactly one `run_count=<N>` line
@@ -123,6 +127,43 @@ assert_contains "run-count argv --limit" "$argv" " --limit 100"
 assert_contains "run-count argv --json" "$argv" " --json createdAt"
 assert_contains "run-count argv window select" "$argv" "select(.createdAt >="
 assert_contains "run-count argv length projection" "$argv" "| length"
+
+# --- Case 1b: the window is passed server-side, not only in jq ---
+# The count's page (gh --limit 100) must be bounded to the window by
+# the API itself: `--created >=<ISO>` maps to the Actions runs API's
+# created= query parameter (the same mechanism startup_failure_patrol.sh
+# list-runs uses for its lookback, #846). Without it, the query spends
+# its page on the newest runs OF ANY AGE and the client-side jq filter
+# then counts a page ceiling rather than a window count whenever the
+# watched workflow produced more than 100 runs in the window — the
+# 2026-12-07 state saw 182 alert-workflow runs in 24h (every completed
+# run of a watched workflow spawns one), so the mode printed 100 for
+# both "182 runs" and "exactly 100 runs". The `-gt 0` alarm decision
+# survives a ceiling, but the count is the number the runbook teaches
+# as "runs since" and the future CANARY_SUMMARY record reports. The
+# flag value must carry the SAME ISO boundary the jq filter compares
+# against (one window, stated twice: server-side authoritative,
+# client-side defense-in-depth against clock skew — the same
+# two-layer shape list-runs documents).
+assert_contains "run-count argv server-side window" "$argv" " --created >="
+# The >= value must be a UTC ISO timestamp immediately after the flag.
+if printf '%s' "$argv" | grep -qE -- ' --created >=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'; then
+  echo "OK (run-count argv created ISO shape)"
+else
+  echo "FAIL (run-count argv created ISO shape): --created value is not a UTC ISO timestamp: $argv"
+  fail_count=$((fail_count + 1))
+fi
+# One window, stated twice: the --created boundary and the jq filter's
+# comparison boundary must be the same timestamp, so the two layers
+# cannot silently disagree about where the window starts.
+created_iso="$(printf '%s' "$argv" | sed -n 's/.* --created >=\([^ ]*\).*/\1/p')"
+jq_iso="$(printf '%s' "$argv" | sed -n 's/.*select(\.createdAt >= "\([^"]*\)").*/\1/p')"
+if [ -n "$created_iso" ] && [ "$created_iso" = "$jq_iso" ]; then
+  echo "OK (run-count argv single window boundary)"
+else
+  echo "FAIL (run-count argv single window boundary): --created $created_iso vs jq $jq_iso — the two window filters disagree"
+  fail_count=$((fail_count + 1))
+fi
 
 # --- Case 2: zero runs still prints run_count=0 and exits 0 ---
 stub2="$work_dir/stub2"

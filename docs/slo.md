@@ -365,11 +365,18 @@ for all three formulae, on macOS and Linux, amd64 and arm64.
   (`stale`, count 0 — the detected state, not a canary failure) from a
   failed query (`query_error`, run_count `unknown` — never a clean
   zero — and exit 1), so a green canary run leaves a grep-able outcome
-  behind and a dead query cannot read as a healthy window. **The mode is
-  not yet invoked by any workflow**: `alert-canary.yml` still calls
-  only `canary-run-count`, `check-existing-issue` and `canary-body`, so
-  no `CANARY_SUMMARY:` line appears in a canary run's log until an
-  `if: always()` `canary-summary` step is added to
+  behind and a dead query cannot read as a healthy window. The
+  `run_count` the record will carry is a **window count**: the
+  `canary-run-count` query passes its lookback server-side (`gh run list
+  --created`, the Actions runs API's `created=` parameter) as well as in
+  its jq filter, so a busy day (2026-12-07: 182 alert-workflow runs in
+  24h) counts as 182 once the record is wired, not as gh's 100-run page
+  ceiling — the #846 page-ceiling class, closed here before the record
+  inherited it. **The mode is not yet invoked by any workflow**:
+  `alert-canary.yml` still calls only `canary-run-count`,
+  `check-existing-issue` and `canary-body`, so no `CANARY_SUMMARY:` line
+  appears in a canary run's log until an `if: always()` `canary-summary`
+  step is added to
   `.github/workflows/alert-canary.yml` (that edit needs workflows-write
   access this change's author did not have). Until then, this entry
   describes the script's contract, not a live observability record —
