@@ -86,6 +86,20 @@ class ViolationTests(unittest.TestCase):
         text = PUSH + GOOD_GROUP + "jobs:\n  build:\n    runs-on: ubuntu-latest\n"
         self.assertEqual(gate.concurrency_violations(text), [])
 
+    def test_block_ending_the_file_is_scanned_to_the_end(self):
+        # A concurrency block that ends the workflow (no following
+        # top-level key) must still be scanned to the last line, not
+        # treated as a block with no properties.
+        text = "name: demo\non:\n  push:\n    branches: [main]\nconcurrency:\n  group: demo\n  cancel-in-progress: true\n"
+        self.assertEqual(gate.concurrency_violations(text), [])
+
+    def test_block_ending_the_file_without_cancel_is_reported(self):
+        # The EOF twin: the block ends the file with no
+        # `cancel-in-progress`, so the scan runs off the end of the
+        # lines and still reaches the `if not saw_cancel` verdict.
+        text = "name: demo\non:\n  push:\n    branches: [main]\nconcurrency:\n  group: demo\n"
+        self.assertEqual(gate.concurrency_violations(text), ["no cancel-in-progress"])
+
 
 class RepoTests(unittest.TestCase):
     """Each test builds a throwaway repo tree via `_repo_with`."""
