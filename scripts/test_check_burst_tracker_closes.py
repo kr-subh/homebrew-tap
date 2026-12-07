@@ -1,0 +1,291 @@
+"""Tests for scripts/check_burst_tracker_closes.py (burst-tracker close gate).
+
+Red-first verified against issue #897's three 2026-12-07 instances: with
+the classification logic removed, every compliance assertion below fails;
+with it, all pass. The fixtures mirror the real timelines of #867 and
+#890 (comment bodies paraphrased; the timestamps, close times and the
+heading shape are the contract being tested).
+"""
+from __future__ import annotations
+
+import io
+import json
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+import check_burst_tracker_closes as gate
+
+# The all-clear comment the patrol's clean-window-body mode renders
+# (heading + the first detail rows; classify_close pins only the heading).
+ALL_CLEAR_BODY = (
+    "## Clean window: pull_request_target startup_failure burst\n\n"
+    "The scheduled Actions-API patrol found **zero** `pull_request_target` "
+    "workflow runs that concluded `startup_failure` in the last 26 hours.\n"
+)
+
+# The #890 shape: two comments (a classification and a claim), no
+# all-clear, closed by a record PR's keyword at 11:23:15Z with 83
+# in-class runs in the window.
+NO_ALL_CLEAR_TIMELINE = [
+    {"body": "Verified the burst signature and the sibling correlation...", "created_at": "2026-12-07T09:46:51Z"},
+    {"body": "Hive agent scanner-2 started work on this issue...", "created_at": "2026-12-07T11:03:37Z"},
+]
+
+# The compliant shape: the patrol posted its all-clear, then a
+# maintainer closed the issue with that comment as the evidence.
+ALL_CLEAR_TIMELINE = [
+    {"body": "classification comment", "created_at": "2026-12-08T08:30:00Z"},
+    {"body": ALL_CLEAR_BODY, "created_at": "2026-12-09T08:24:00Z"},
+]
+
+
+class ClassifyCloseTests(unittest.TestCase):
+    def test_close_without_all_clear_is_a_violation(self):
+        # The #890 instance: closed by a keyword, no all-clear on the
+        # timeline. The contract says the all-clear is the evidence; its
+        # absence is the violation, whatever closed the issue.
+        verdict = gate.classify_close(NO_ALL_CLEAR_TIMELINE, "2026-12-07T11:23:15Z")
+        self.assertFalse(verdict["compliant"])
+        self.assertIn("no clean-window all-clear", verdict["reason"])
+
+    def test_close_with_all_clear_is_compliant(self):
+        verdict = gate.classify_close(ALL_CLEAR_TIMELINE, "2026-12-09T09:00:00Z")
+        self.assertTrue(verdict["compliant"])
+        self.assertIn("all-clear present", verdict["reason"])
+
+    def test_open_issue_is_not_judged(self):
+        # An open tracker has no close to judge; the audit must not
+        # count it either way.
+        verdict = gate.classify_close(NO_ALL_CLEAR_TIMELINE, None, state="open")
+        self.assertTrue(verdict["compliant"])
+        self.assertIn("open", verdict["reason"])
+
+    def test_all_clear_must_carry_the_patrol_heading_exactly(self):
+        # A comment that merely discusses a clean window (the reopen
+        # comment on #867 described the close condition in prose) is not
+        # the patrol's all-clear; only the rendered clean-window-body
+        # heading counts, so prose cannot satisfy the contract.
+        prose_timeline = [
+            {
+                "body": "Re-opening: the close condition is still unmet. "
+                "What closes it: the burst clears AND a patrol window "
+                "reports a clean pass.",
+                "created_at": "2026-12-07T06:06:40Z",
+            }
+        ]
+        verdict = gate.classify_close(prose_timeline, "2026-12-07T06:11:38Z")
+        self.assertFalse(verdict["compliant"])
+
+    def test_all_clear_heading_after_leading_whitespace_still_counts(self):
+        # A body whose heading is preceded by a blank line (a re-render
+        # or a quote) still counts; only leading non-heading text would
+        # not (covered by the prose test above).
+        timeline = [{"body": "\n\n" + ALL_CLEAR_BODY, "created_at": "2026-12-09T08:24:00Z"}]
+        verdict = gate.classify_close(timeline, "2026-12-09T09:00:00Z")
+        self.assertTrue(verdict["compliant"])
+
+    def test_unknown_close_time_still_reports_a_violation(self):
+        # A close with no timestamp (a stripped API record) is still a
+        # close without evidence; the reason must name that, not crash.
+        verdict = gate.classify_close(NO_ALL_CLEAR_TIMELINE, None, state="closed")
+        self.assertFalse(verdict["compliant"])
+        self.assertIn("unknown time", verdict["reason"])
+
+    def test_empty_comment_list_is_a_violation_when_closed(self):
+        # A tracker closed with zero comments has no all-clear either;
+        # the earliest closes in the class looked exactly like this.
+        verdict = gate.classify_close([], "2026-12-07T02:07:14Z")
+        self.assertFalse(verdict["compliant"])
+
+    def test_tracker_title_is_the_stable_filing_key(self):
+        # The audit's search and the patrol's filing share this title; if
+        # either drifts, the audit stops finding the trackers the patrol
+        # files. The filing site is the workflow's TITLE assignment (the
+        # shell script is mode-driven and takes the title from it), so
+        # pin the string where it is actually written.
+        repo_root = Path(__file__).resolve().parent.parent
+        patrol_workflow = (
+            repo_root / ".github" / "workflows" / "startup-failure-patrol.yml"
+        )
+        self.assertIn(
+            'TITLE="{}"'.format(gate.BURST_TRACKER_TITLE),
+            patrol_workflow.read_text(encoding="utf-8"),
+            "the patrol workflow no longer files under the title this "
+            "gate audits; the audit and the filing key must move together",
+        )
+
+
+class CliTests(unittest.TestCase):
+    def test_selftest_prints_the_fixture_verdict(self):
+        # The selftest fixture is the #890 shape, so its verdict is a
+        # violation: the selftest is the audit's own smoke test and
+        # must say VIOLATION-shaped things, not OK-shaped ones.
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = gate.run_cli(["--selftest"])
+        self.assertEqual(code, 0)
+        self.assertIn("compliant=False", buf.getvalue())
+        self.assertIn("no clean-window all-clear", buf.getvalue())
+
+    def test_bare_invocation_exits_zero(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = gate.run_cli([])
+        self.assertEqual(code, 0)
+        self.assertIn("--audit", buf.getvalue())
+
+
+class FakeRun:
+    """A completed-process stand-in for subprocess.run (no network)."""
+
+    def __init__(self, stdout: str = "", returncode: int = 0, stderr: str = ""):
+        self.stdout = stdout
+        self.stderr = stderr
+        self.returncode = returncode
+
+
+class AuditRepositoryTests(unittest.TestCase):
+    """In-process tests for the live mode's query-and-classify loop.
+
+    ``_gh_api`` is the only network touchpoint; the tests swap
+    ``subprocess.run`` for a fixture map keyed by the API path, so the
+    loop's title filter, comment shaping, and verdict assembly run
+    under coverage with no network and no real ``gh``.
+    """
+
+    def _patch_gh(self, responses: dict[str, str]):
+        def fake_run(argv, **_kwargs):
+            path = argv[-1]
+            if path not in responses:
+                return FakeRun(returncode=1, stderr="unexpected path {}".format(path))
+            return FakeRun(stdout=responses[path])
+
+        real_run = gate.subprocess.run
+        gate.subprocess.run = fake_run
+        self.addCleanup(setattr, gate.subprocess, "run", real_run)
+
+    def test_audit_reports_violations_with_evidence(self):
+        # The real 2026-12-07 shape: two closed trackers, neither with
+        # an all-clear. The audit must report both as VIOLATION and
+        # print the summary line with the violation count.
+        self._patch_gh(
+            {
+                "repos/demo/repo/issues?state=closed&per_page=100": json.dumps(
+                    [
+                        {"number": 99, "title": "unrelated issue"},
+                        {
+                            "number": 890,
+                            "title": gate.BURST_TRACKER_TITLE,
+                            "closed_at": "2026-12-07T11:23:15Z",
+                            "state": "closed",
+                        },
+                        {
+                            "number": 867,
+                            "title": gate.BURST_TRACKER_TITLE,
+                            "closed_at": "2026-12-07T06:11:38Z",
+                            "state": "closed",
+                        },
+                    ]
+                ),
+                "repos/demo/repo/issues/890/comments?per_page=100": json.dumps(
+                    [{"body": "classification", "created_at": "2026-12-07T09:46:51Z"}]
+                ),
+                "repos/demo/repo/issues/867/comments?per_page=100": json.dumps([]),
+            }
+        )
+        verdicts = gate.audit_repository("demo/repo")
+        self.assertEqual([v["number"] for v in verdicts], [890, 867])
+        self.assertFalse(all(v["compliant"] for v in verdicts))
+        # The CLI wrapper prints one line per tracker plus the summary.
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = gate.run_cli(["--audit", "demo/repo"])
+        self.assertEqual(code, 0)
+        out = buf.getvalue()
+        self.assertIn("#890 closed 2026-12-07T11:23:15Z: VIOLATION", out)
+        self.assertIn("#867 closed 2026-12-07T06:11:38Z: VIOLATION", out)
+        self.assertIn("2 closed tracker(s), 2 contract violation(s)", out)
+
+    def test_audit_reports_clean_when_tracker_had_all_clear(self):
+        self._patch_gh(
+            {
+                "repos/demo/repo/issues?state=closed&per_page=100": json.dumps(
+                    [
+                        {
+                            "number": 100,
+                            "title": gate.BURST_TRACKER_TITLE,
+                            "closed_at": "2026-12-10T09:00:00Z",
+                            "state": "closed",
+                        }
+                    ]
+                ),
+                "repos/demo/repo/issues/100/comments?per_page=100": json.dumps(
+                    [
+                        {
+                            "body": (
+                                "## Clean window: pull_request_target "
+                                "startup_failure burst\n"
+                            ),
+                            "created_at": "2026-12-10T08:24:00Z",
+                        }
+                    ]
+                ),
+            }
+        )
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = gate.run_cli(["--audit", "demo/repo"])
+        self.assertEqual(code, 0)
+        self.assertIn("#100", buf.getvalue())
+        self.assertIn(": OK", buf.getvalue())
+        self.assertIn("1 closed tracker(s), 0 contract violation(s)", buf.getvalue())
+
+    def test_audit_with_no_closed_trackers_reports_and_exits_zero(self):
+        self._patch_gh(
+            {
+                "repos/demo/repo/issues?state=closed&per_page=100": json.dumps(
+                    [{"number": 1, "title": "unrelated", "closed_at": "x"}]
+                )
+            }
+        )
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = gate.run_cli(["--audit", "demo/repo"])
+        self.assertEqual(code, 0)
+        self.assertIn("no closed", buf.getvalue())
+
+    def test_audit_empty_api_response_is_not_a_clean_read(self):
+        # An empty stdout from gh parses as no issues; the audit then
+        # reports none found (the dead-query case is the non-zero exit
+        # below). This pins the empty-string branch in _gh_api.
+        self._patch_gh(
+            {"repos/demo/repo/issues?state=closed&per_page=100": ""}
+        )
+        verdicts = gate.audit_repository("demo/repo")
+        self.assertEqual(verdicts, [])
+
+    def test_dead_query_fails_loudly(self):
+        # A failed gh call must raise, never read as a clean result -
+        # the same polarity rule the patrol's list-runs mode follows.
+        def failing_run(argv, **_kwargs):
+            return FakeRun(returncode=1, stderr="gh: auth failure")
+
+        real_run = gate.subprocess.run
+        gate.subprocess.run = failing_run
+        self.addCleanup(setattr, gate.subprocess, "run", real_run)
+        with self.assertRaises(RuntimeError):
+            gate._gh_api("repos/demo/repo/issues?state=closed&per_page=100")
+        # Through the CLI, the RuntimeError becomes exit 1 with the
+        # query-failed line on stderr.
+        buf = io.StringIO()
+        import contextlib
+
+        with redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()) as err:
+            code = gate.run_cli(["--audit", "demo/repo"])
+        self.assertEqual(code, 1)
+        self.assertIn("query failed", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

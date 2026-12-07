@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+r"""Gate: a closed burst-tracking issue must carry its clean-window all-clear.
+
+The runbook's Closing the Loop section defines a two-part close condition
+for a burst-tracking issue (title ``Workflow failure: pull_request_target
+startup_failure burst``): "the burst clears and a patrol window reports a
+clean pass". The patrol delivers the second half as a comment rendered by
+the regression-tested ``startup_failure_patrol.sh clean-window-body`` mode
+(heading ``## Clean window: pull_request_target startup_failure burst``),
+and a maintainer (or the verify-close lane) closes the issue with that
+comment as the evidence. The patrol never closes the issue itself.
+
+On 2026-12-07 that contract was violated three times in one morning while
+the burst was verifiably live (#897): a fix PR's ``Fixes`` keyword closed
+#867 at 02:07:14Z (PR #879, whose own body said the issue should stay
+open), a direct close with no all-clear closed #867 again at 06:11:38Z,
+and a record PR's ``Closes`` keyword closed #890 at 11:23:15Z with 83
+in-class runs in the window and the newest four minutes old. Every
+premature close forces the patrol to file a fresh tracker instead of
+commenting on the existing one, and the all-clear the closed issue was
+waiting for lands on a dead timeline.
+
+The runbook rule that forbids closing keywords was already in place for
+two of those three closes; what was missing is any observer of the close
+*event*. This script is that observer: for each closed burst-tracking
+issue, a close is compliant only when the issue's own timeline carries
+the clean-window all-clear comment. Whatever closed it - keyword or hand
+- a close with no all-clear is a contract violation, reported with the
+evidence.
+
+Two modes:
+
+- pure (default in tests): ``classify_close(events, closed_at)`` decides
+  compliance from a timeline the caller supplies, so the classification
+  logic runs in CI on fixtures with no network;
+- live: ``--audit REPOSITORY`` reads the real tracker timeline via the
+  ``gh`` CLI (the same read-only query the patrol's dedup step uses) and
+  prints one verdict line per closed tracker. The live mode reports; it
+  does not fail CI on historical violations (they are recorded facts,
+  not gate regressions), so it exits 0 unless the query itself fails.
+  Wiring the audit into the patrol workflow (failing the job on a
+  violation observed live) is specified in the runbook for a
+  workflows-capable lane, the same hand-off shape the parity gate used.
+
+Standard library only; discovered by ``unittest_summary.sh``'s
+``test_*.py`` glob through this module's own test suite.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+# The stable title the patrol files under (the dedup key
+# workflow_failure_notify.sh check-existing-issue matches).
+BURST_TRACKER_TITLE = "Workflow failure: pull_request_target startup_failure burst"
+
+# The heading the tested clean-window-body mode renders as the first line
+# of the all-clear comment. Pinning the heading (not a looser phrase)
+# means only the patrol's own resolution comment counts as the all-clear.
+CLEAN_WINDOW_HEADING = "## Clean window: pull_request_target startup_failure burst"
+
+
+def classify_close(
+    comments: list[dict],
+    closed_at: str | None,
+    state: str = "closed",
+) -> dict:
+    """Decide whether one tracker close satisfied the runbook contract.
+
+    ``comments`` is the issue's comment timeline as a list of dicts with
+    ``body`` and ``created_at`` keys (the shape the GitHub API returns;
+    tests supply fixtures). ``closed_at`` is the close timestamp or
+    ``None`` for an open issue. ``state`` is the issue state.
+
+    Returns ``{compliant, reason}``: a closed issue is compliant only
+    when at least one comment carrying the clean-window heading exists
+    on its timeline (the all-clear the close condition requires). The
+    all-clear is not time-ordered against the close: the runbook's
+    contract is that the maintainer closes *with that comment as the
+    evidence*, and an all-clear that exists on the timeline is the
+    evidence regardless of which second each event landed in. An open
+    issue is always compliant (nothing to judge yet).
+    """
+    if state != "closed":
+        return {"compliant": True, "reason": "open: no close to judge"}
+    has_all_clear = any(
+        comment.get("body", "").lstrip().startswith(CLEAN_WINDOW_HEADING)
+        for comment in comments
+    )
+    if has_all_clear:
+        return {
+            "compliant": True,
+            "reason": "clean-window all-clear present on the timeline",
+        }
+    return {
+        "compliant": False,
+        "reason": (
+            "closed at {} with no clean-window all-clear comment on its "
+            "timeline (the patrol's clean-window-body mode is the only "
+            "evidence the Closing the Loop section accepts)".format(
+                closed_at or "unknown time"
+            )
+        ),
+    }
+
+
+def _gh_api(path: str) -> list[dict]:
+    """Run one read-only ``gh api`` query and parse its JSON output.
+
+    Raises ``RuntimeError`` on a non-zero exit so the live mode can fail
+    loudly on a dead query instead of reporting an empty (clean) result -
+    the same polarity rule the patrol's list-runs mode follows. The REST
+    endpoint is used (not ``gh issue list``) because it is the same
+    read-only query the patrol's own dedup path can fall back to, and it
+    returns the title verbatim for the exact-match filter below.
+    """
+    run = subprocess.run(
+        ["gh", "api", path],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if run.returncode != 0:
+        raise RuntimeError(
+            "gh api {} failed (exit {}): {}".format(
+                path.split("?")[0], run.returncode, run.stderr.strip()[:200]
+            )
+        )
+    text = run.stdout.strip()
+    if not text:
+        return []
+    return json.loads(text)
+
+
+def audit_repository(repository: str) -> list[dict]:
+    """Live mode: verdicts for every closed burst tracker in repository.
+
+    One entry per closed issue matching the tracker title exactly, in
+    the order the API returns them. Network reads only; nothing is
+    written.
+    """
+    issues = _gh_api(
+        "repos/{}/issues?state=closed&per_page=100".format(repository)
+    )
+    verdicts = []
+    for issue in issues:
+        if issue.get("title") != BURST_TRACKER_TITLE:
+            continue  # the listing carries every closed issue; the title is the key
+        comments = _gh_api(
+            "repos/{}/issues/{}/comments?per_page=100".format(
+                repository, issue["number"]
+            )
+        )
+        issue_comments = [
+            {"body": c.get("body", ""), "created_at": c.get("created_at")}
+            for c in comments
+        ]
+        verdict = classify_close(
+            issue_comments, issue.get("closed_at"), issue.get("state", "closed")
+        )
+        verdicts.append(
+            {
+                "number": issue["number"],
+                "closed_at": issue.get("closed_at"),
+                **verdict,
+            }
+        )
+    return verdicts
+
+
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    sub = parser.add_mutually_exclusive_group()
+    sub.add_argument(
+        "--audit",
+        metavar="REPOSITORY",
+        help="live mode: audit the repository's closed burst trackers (owner/name)",
+    )
+    sub.add_argument(
+        "--selftest",
+        action="store_true",
+        help="print the pure classification verdict for a built-in fixture timeline",
+    )
+    return parser.parse_args(argv)
+
+
+def run_cli(argv: list[str] | None = None) -> int:
+    """Parse args, print the audit verdict, and return a shell exit code."""
+    args = _parse_args(argv)
+    if args.selftest:
+        fixture = [
+            {"body": "classification comment", "created_at": "2026-12-07T09:46:51Z"},
+            {"body": "claim comment", "created_at": "2026-12-07T11:03:37Z"},
+        ]
+        verdict = classify_close(fixture, "2026-12-07T11:23:15Z")
+        print(
+            "burst-tracker close audit selftest: compliant={} ({})".format(
+                verdict["compliant"], verdict["reason"]
+            )
+        )
+        return 0
+    if args.audit:
+        try:
+            verdicts = audit_repository(args.audit)
+        except RuntimeError as err:
+            print("burst-tracker close audit: query failed: {}".format(err), file=sys.stderr)
+            return 1
+        if not verdicts:
+            print(
+                "burst-tracker close audit: no closed {} issues found".format(
+                    BURST_TRACKER_TITLE
+                )
+            )
+            return 0
+        violations = 0
+        for verdict in verdicts:
+            marker = "OK" if verdict["compliant"] else "VIOLATION"
+            if not verdict["compliant"]:
+                violations += 1
+            print(
+                "burst-tracker close audit: #{number} closed {closed_at}: {marker} - {reason}".format(
+                    marker=marker, **verdict
+                )
+            )
+        # Historical violations are recorded facts, not gate regressions:
+        # the audit reports them and exits 0 (the runbook's spec for the
+        # patrol-workflow wiring decides when a live violation fails a
+        # job; that wiring needs a workflows-capable lane).
+        print(
+            "burst-tracker close audit: {} closed tracker(s), {} contract violation(s)".format(
+                len(verdicts), violations
+            )
+        )
+        return 0
+    print(__doc__.splitlines()[0])
+    print("use --audit <owner/name> or --selftest")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(run_cli())
