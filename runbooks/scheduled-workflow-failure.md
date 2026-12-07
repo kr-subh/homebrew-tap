@@ -416,6 +416,21 @@ done
 - **Do not close** the auto-filed issue until that passing run is confirmed —
   the workflow does not auto-close issues; a maintainer must close it once
   green.
+- **For a burst-tracking issue (`pull_request_target startup_failure
+  burst`), the all-clear is delivered, not inferred.** The close condition —
+  "the burst clears and a patrol window reports a clean pass" — used to have
+  no detector for its second half: every patrol step was skipped on a clean
+  window, so the issue waited forever for an all-clear the patrol never
+  posted. The patrol now posts that all-clear itself: when a window comes
+  back clean *and* a dedup issue is still open, its
+  `Comment resolution on existing issue for a clean window` step comments on
+  the issue (body rendered by the regression-tested
+  `startup_failure_patrol.sh clean-window-body` mode) naming the clean
+  window and this section's close condition. The patrol still does not
+  close the issue — a maintainer (or the verify-close lane) closes it with
+  that comment as the evidence, so ending an incident stays a human act. If
+  the burst recurs, the patrol comments or re-files within its next
+  26-hour window.
 - **Never put a closing keyword (`Fixes`/`Closes`/`Resolves`) for the
   auto-filed issue in the fix PR's body or commits.** GitHub applies the
   keyword the moment the PR merges into the default branch, which closes the
