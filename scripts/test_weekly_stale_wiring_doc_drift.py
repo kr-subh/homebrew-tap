@@ -54,8 +54,25 @@ from lib_wiring_doc_drift import invocation_lines, read_wiring_state, reflow_saf
 # copies the jscpd ratchet, baseline 0, rejects).
 _WEEKLY_STALE_MODE_RE = re.compile(r"weekly-stale\b")
 
-SLO_PENDING_RE = reflow_safe("The modes are not yet invoked by any workflow")
-RUNBOOK_PENDING_RE = reflow_safe("the canary step that invokes them is pending")
+# Both pending pins are anchored to the weekly-liveness entry's own
+# subject on BOTH sides of the wiring flip (#892, the #884 class):
+# docs/slo.md and the runbook carry several near-identical "not yet
+# invoked/wired" clauses whose own steps stay genuinely unwired
+# (CANARY_SUMMARY #837/#839, patrol-canary #837), and an un-anchored
+# wired-branch assertNotRegex scans the whole document, so the day
+# this entry flips a sibling entry's correct pending clause fails the
+# suite on a doc that is right. The parity suite false-positived on
+# exactly that shape the day its wiring landed (#884, fixed by #891).
+# Each pin must pair the clause with this entry's own subject: the
+# SLO pin with the weekly-liveness step this entry is about, the
+# runbook pin with the sentence's own parenthetical context, so a
+# sibling entry's clause cannot satisfy or trip either branch.
+SLO_PENDING_RE = reflow_safe(
+    "The modes are not yet invoked by any workflow**: the weekly-liveness step"
+)
+RUNBOOK_PENDING_RE = reflow_safe(
+    "the canary step that invokes them is pending): this runbook's"
+)
 
 # The four weekly workflow files the docs and any future wiring step
 # must agree on, so the coverage claim cannot silently shrink to the
