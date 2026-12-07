@@ -19,6 +19,10 @@
 #   workflow_failure_notify.sh canary-run-count
 #   workflow_failure_notify.sh canary-body
 #   workflow_failure_notify.sh canary-summary
+#   workflow_failure_notify.sh patrol-canary-run-count
+#   workflow_failure_notify.sh patrol-canary-body
+#   workflow_failure_notify.sh weekly-stale
+#   workflow_failure_notify.sh weekly-stale-body
 #
 # Required env vars (mirroring the workflow_run event context):
 #   WORKFLOW_NAME   - e.g. "Fuzzing"
@@ -139,6 +143,87 @@
 # "query_error" or any other value, so a step wired with `if: always()`
 # still surfaces the query failure through the job conclusion — the
 # same contract patrol-summary established for the patrol's own record.
+#
+# patrol-canary-run-count and patrol-canary-body modes use (to be called
+# from a second liveness step of .github/workflows/alert-canary.yml once
+# the workflow half of #837 lands — the same two-half shape
+# canary-summary took: script + tests first, wiring after):
+#   REPOSITORY        - e.g. "kubestellar/homebrew-tap"
+#   PATROL_FILE       - e.g. "startup-failure-patrol.yml"
+#   GITHUB_SERVER_URL - patrol-canary-body only
+#   GITHUB_RUN_ID     - patrol-canary-body only (the canary's own run)
+#   GH                - override the gh binary (used by tests)
+#   WINDOW_HOURS      - patrol-canary-run-count only, lookback window in
+#                       hours (default 24; used by tests)
+# patrol-canary-run-count is canary-run-count with the watched file
+# bound to the patrol: the startup-failure patrol is the ONLY detector
+# for the pull_request_target startup_failure burst class
+# (scripts/startup_failure_patrol.sh header), and a patrol that never
+# runs at all is invisible to every existing layer — the alert
+# workflow's workflow_run arm fires only when a patrol run completes,
+# and the canary today checks only scheduled-workflow-failure-issue.yml
+# (#837). The mode carries the same single `run_count=<N>` line
+# contract and the same failed-query-is-fatal policy as canary-run-count
+# (exit 1, diagnostic on stderr, never a zero or empty count), so the
+# future workflow step can be a mirror of the existing one.
+# patrol-canary-body is canary-body with the failure-mode wording the
+# patrol needs ("never runs" is the detected state, not "fails to
+# start") and the same single-line shape the existing step's
+# gh issue create/comment --body usage requires. The dedup check ahead
+# of it reuses check-existing-issue verbatim with
+# WORKFLOW_NAME="Startup Failure Patrol" — the same title the alert
+# workflow's patrol arm already files for a failing patrol run, so a
+# dead-patrol alarm dedups onto the same open issue rather than opening
+# a second one.
+#
+# weekly-stale and weekly-stale-body modes use (to be called from a
+# weekly-liveness step of .github/workflows/alert-canary.yml once that
+# wiring lands — the same script-first, wiring-after two-half shape
+# patrol-canary took): four workflows in this repository run on a
+# weekly cron (codeql.yml Mon 04:00, scorecard.yml Mon 06:00, fuzz.yml
+# Mon 08:00, actionlint.yml Mon 12:00), and the scheduled-workflow
+# failure alert fires only on workflow_run *completed* events, so a
+# weekly workflow that stops triggering entirely (disabled in the
+# Actions UI, `schedule:` dropped in a refactor, or GitHub's 60-day
+# scheduled-workflow inactivity auto-disable) produces zero events and
+# zero signal anywhere — the alert workflow cannot see a run that never
+# happened, and the canary's existing 24h liveness check watches only
+# the alert workflow itself. A weekly period also means the loss is
+# invisible for up to a week before a human could even suspect it, and
+# the SLO table's "fraction of scheduled runs that succeed" is vacuous
+# with no runs in the denominator.
+#   REPOSITORY        - e.g. "kubestellar/homebrew-tap"
+#   WEEKLY_FILE       - e.g. "codeql.yml" (the watched weekly workflow)
+#   GH                - override the gh binary (used by tests)
+#   PERIOD_HOURS      - the workflow's expected cron period in hours
+#                       (default 168, one week; used by tests)
+#   GRACE_HOURS       - slack on top of the period before a workflow
+#                       counts as stale (default 60; a missed cron slot
+#                       plus GitHub's schedule jitter should not file an
+#                       issue, but two missed slots must)
+# weekly-stale queries the newest run of WEEKLY_FILE of ANY event (a
+# push/PR run refreshes the workflow's health signal the same way a
+# scheduled run does; what the check catches is a workflow with no runs
+# of any kind for period+grace, which is exactly the disabled/dead
+# state) and prints a single verdict line:
+#   verdict=fresh  age_hours=<A>  limit_hours=<P+G>  created_at=<ISO>
+#   verdict=stale  age_hours=<A>  limit_hours=<P+G>  created_at=<ISO>
+# A failed `gh run list` query is fatal (exit 1, diagnostic on stderr,
+# never a verdict line) — the same failed-query-is-fatal policy
+# canary-run-count established, so a dead query reds the future canary
+# step instead of reading as a fresh workflow. A workflow with NO runs
+# at all also prints verdict=stale with age_hours=unknown (never
+# fresh); the workflow file may have been renamed or the query scope
+# may be wrong, both of which an operator must look at, not swallow.
+# weekly-stale-body prints the single-line alarm body for the stale
+# case, carrying the weekly-cadence context (period + grace, the
+# newest run's age, the workflows URL, the runbook link, and the canary
+# run URL). The dedup half ahead of it reuses check-existing-issue
+# verbatim with WORKFLOW_NAME="Open Issue on Scheduled Workflow
+# Failure" — the same title the canary's existing alarm path files, so
+# a weekly-staleness alarm dedups onto the same open issue rather than
+# opening a second one, and an operator reading that issue sees both
+# alarm classes in one thread.
 
 # shellcheck disable=SC2016  # literal backtick/markdown strings in single quotes, not variable expansion
 set -uo pipefail
@@ -305,6 +390,109 @@ case "$mode" in
     printf 'No run of `%s` in the last 24h. It may be disabled (60 days of inactivity), have a broken `workflow_run.workflows` list, or be failing before it starts. Check https://github.com/%s/actions/workflows/%s and see runbooks/scheduled-workflow-failure.md. Canary run: %s/%s/actions/runs/%s\n' \
       "$ALERT_FILE" "$REPOSITORY" "$ALERT_FILE" "$GITHUB_SERVER_URL" "$REPOSITORY" "$GITHUB_RUN_ID"
     ;;
+  patrol-canary-run-count)
+    # Mirror of canary-run-count with the watched file bound to the
+    # patrol (#837): every comment there about the false-alarm branch
+    # and the single-line contract applies verbatim here.
+    require REPOSITORY
+    require PATROL_FILE
+    gh_bin="${GH:-gh}"
+    window_hours="${WINDOW_HOURS:-24}"
+    gh_stderr="$(mktemp)"
+    trap 'rm -f "$gh_stderr"' EXIT
+    if ! runs_json="$("$gh_bin" run list \
+      --repo "$REPOSITORY" \
+      --workflow "$PATROL_FILE" \
+      --limit 100 \
+      --json createdAt \
+      --jq "[.[] | select(.createdAt >= \"$(date -u -d "${window_hours} hours ago" +%Y-%m-%dT%H:%M:%SZ)\")] | length" 2>"$gh_stderr")"; then
+      echo "workflow_failure_notify.sh: patrol-canary-run-count: gh run list failed for repo=${REPOSITORY} workflow=${PATROL_FILE}: $(cat "$gh_stderr")" >&2
+      exit 1
+    fi
+    if [ -s "$gh_stderr" ]; then
+      cat "$gh_stderr" >&2
+    fi
+    printf 'run_count=%s\n' "$runs_json"
+    ;;
+  patrol-canary-body)
+    require PATROL_FILE
+    require REPOSITORY
+    require GITHUB_SERVER_URL
+    require GITHUB_RUN_ID
+    printf 'No run of `%s` in the last 24h, so the `pull_request_target` `startup_failure` burst class is unwatched — the patrol is the only detector for it. It may be disabled (60 days of inactivity), have a broken schedule trigger, or never have been dispatched. Check https://github.com/%s/actions/workflows/%s and see runbooks/scheduled-workflow-failure.md. Canary run: %s/%s/actions/runs/%s\n' \
+      "$PATROL_FILE" "$REPOSITORY" "$PATROL_FILE" "$GITHUB_SERVER_URL" "$REPOSITORY" "$GITHUB_RUN_ID"
+    ;;
+  weekly-stale)
+    # Weekly-workflow liveness (the four weekly-cron workflows the
+    # workflow_run alert cannot see a non-arrival of): same
+    # single-verdict-line and failed-query-is-fatal contracts as
+    # canary-run-count/patrol-canary-run-count. Every comment in those
+    # arms about the false-alarm branch and the single-line contract
+    # applies verbatim here.
+    require REPOSITORY
+    require WEEKLY_FILE
+    gh_bin="${GH:-gh}"
+    period_hours="${PERIOD_HOURS:-168}"
+    grace_hours="${GRACE_HOURS:-60}"
+    limit_hours=$((period_hours + grace_hours))
+    gh_stderr="$(mktemp)"
+    trap 'rm -f "$gh_stderr"' EXIT
+    # newest run of ANY event: a push/PR run proves the workflow itself
+    # is alive (trigger list resolves, actions execute); what this check
+    # catches is the no-runs-at-all state (disabled, renamed away, or
+    # the query scoped to a file that no longer exists).
+    if ! newest="$("$gh_bin" run list \
+      --repo "$REPOSITORY" \
+      --workflow "$WEEKLY_FILE" \
+      --limit 1 \
+      --json createdAt 2>"$gh_stderr")"; then
+      echo "workflow_failure_notify.sh: weekly-stale: gh run list failed for repo=${REPOSITORY} workflow=${WEEKLY_FILE}: $(cat "$gh_stderr")" >&2
+      exit 1
+    fi
+    if [ -s "$gh_stderr" ]; then
+      cat "$gh_stderr" >&2
+    fi
+    created_at="$(printf '%s' "$newest" | sed -n 's/.*"createdAt":"\([^"]*\)".*/\1/p')"
+    if [ -z "$created_at" ]; then
+      # No run of any event exists: the workflow may have been renamed,
+      # disabled with its run history hidden, or the file scope is
+      # wrong. All of those need an operator's eyes; never report the
+      # absence of evidence as a fresh workflow.
+      printf 'verdict=stale  age_hours=unknown  limit_hours=%s  created_at=none\n' "$limit_hours"
+      exit 0
+    fi
+    # Age in whole hours, computed without external date-math tools: the
+    # runner's GNU date handles the epoch conversion. createdAt arrives
+    # as ISO-8601 UTC with a Z suffix and fractional seconds.
+    now_epoch="$(date -u +%s)"
+    created_epoch="$(date -u -d "$created_at" +%s 2>/dev/null || echo "")"
+    if [ -z "$created_epoch" ]; then
+      echo "workflow_failure_notify.sh: weekly-stale: could not parse createdAt=${created_at} for workflow=${WEEKLY_FILE}" >&2
+      exit 1
+    fi
+    age_hours=$(( (now_epoch - created_epoch) / 3600 ))
+    if [ "$age_hours" -le "$limit_hours" ]; then
+      verdict="fresh"
+    else
+      verdict="stale"
+    fi
+    printf 'verdict=%s  age_hours=%s  limit_hours=%s  created_at=%s\n' \
+      "$verdict" "$age_hours" "$limit_hours" "$created_at"
+    ;;
+  weekly-stale-body)
+    require WEEKLY_FILE
+    require REPOSITORY
+    require GITHUB_SERVER_URL
+    require GITHUB_RUN_ID
+    require AGE_HOURS
+    require LIMIT_HOURS
+    # SC2153: AGE_HOURS/LIMIT_HOURS are the step-supplied env vars the
+    # workflow passes verbatim from the weekly-stale verdict line, not
+    # the script-local lowercase age_hours/limit_hours.
+    # shellcheck disable=SC2153
+    printf 'No run of `%s` newer than its weekly cadence allows (newest run is %s hours old, limit %s; the scheduled-workflow failure alert fires only on runs that complete, so a workflow that stops triggering produces no events and no signal). It may be disabled (Actions UI, or the 60-day scheduled-workflow inactivity auto-disable), have lost its `schedule:` trigger in a refactor, or been renamed. Check https://github.com/%s/actions/workflows/%s and see runbooks/scheduled-workflow-failure.md. Canary run: %s/%s/actions/runs/%s\n' \
+      "$WEEKLY_FILE" "$AGE_HOURS" "$LIMIT_HOURS" "$REPOSITORY" "$WEEKLY_FILE" "$GITHUB_SERVER_URL" "$REPOSITORY" "$GITHUB_RUN_ID"
+    ;;
   canary-summary)
     require REPOSITORY
     require ALERT_FILE
@@ -331,7 +519,7 @@ case "$mode" in
     fi
     ;;
   *)
-    echo "workflow_failure_notify.sh: unknown mode '$mode' (expected comment-body|issue-body|failed-jobs|check-existing-issue|canary-run-count|canary-body|canary-summary)" >&2
+    echo "workflow_failure_notify.sh: unknown mode '$mode' (expected comment-body|issue-body|failed-jobs|check-existing-issue|canary-run-count|canary-body|canary-summary|patrol-canary-run-count|patrol-canary-body|weekly-stale|weekly-stale-body)" >&2
     exit 1
     ;;
 esac

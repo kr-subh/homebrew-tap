@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+r"""Drift tests pinning the weekly-liveness coverage claim to
+``alert-canary.yml``'s actual wiring state.
+
+Four workflows in this repository run on a weekly cron (``codeql.yml``,
+``scorecard.yml``, ``fuzz.yml``, ``actionlint.yml``), and the
+scheduled-workflow-failure alert fires only on ``workflow_run``
+``completed`` events: a weekly workflow that stops triggering entirely
+produces zero events, so the alert cannot see it, the canary's 24h
+liveness check watches only the alert workflow itself, and the SLO
+table's "fraction of scheduled runs that succeed" is vacuous with no
+runs in the denominator. The tested script half landed with
+``weekly-stale`` / ``weekly-stale-body`` modes in
+``scripts/workflow_failure_notify.sh`` plus doc lines stating the
+coverage as pending; the workflow step that would invoke them lives
+under ``.github/workflows/alert-canary.yml`` and needs a
+workflows-capable lane.
+
+These tests hold both docs to the pending-wiring convention, in both
+directions (the same shape
+``scripts/test_patrol_canary_wiring_doc_drift.py`` established for the
+patrol-liveness half):
+
+- while the workflow lacks a weekly-liveness step, both docs must say
+  the step is **not yet** invoked (present-tense coverage claims fail);
+- once a step that invokes ``weekly-stale`` exists in
+  ``alert-canary.yml``, the not-yet wording must be dropped in the same
+  PR that lands it.
+
+Detection is deliberately on the wiring act, invoking ``weekly-stale``
+on a non-comment line of the workflow, not on step names or env-var
+names, so any wiring shape that calls the tested mode flips the state.
+
+Standard-library ``unittest`` only; ``validate-formulae.yml`` picks the
+file up through ``scripts/unittest_summary.sh``'s ``test_*.py`` glob,
+and the daily scheduled run exercises it even on doc-only PRs the
+paths filter skips.
+"""
+
+import re
+import unittest
+from pathlib import Path
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+SLO_DOC = REPO_ROOT / "docs" / "slo.md"
+RUNBOOK = REPO_ROOT / "runbooks" / "scheduled-workflow-failure.md"
+ALERT_CANARY = REPO_ROOT / ".github" / "workflows" / "alert-canary.yml"
+
+# The wiring act: the step in alert-canary.yml must invoke the tested
+# mode. A comment-only mention would satisfy the naive regex; require
+# the mention to sit on a line that is not a YAML/bash comment.
+_WEEKLY_STALE_MODE_RE = re.compile(r"weekly-stale\b")
+
+
+def _invocation_lines(workflow_text: str) -> list[str]:
+    """Return non-comment lines that name the weekly-stale mode."""
+    return [
+        line
+        for line in workflow_text.splitlines()
+        if _WEEKLY_STALE_MODE_RE.search(line)
+        and not line.lstrip().startswith("#")
+    ]
+
+
+# The not-yet-wired convention wording, pinned as whitespace-flexible
+# regexes so a cosmetic re-wrap keeps the same meaning and must not
+# fail these tests.
+def _reflow_safe(phrase: str) -> re.Pattern[str]:
+    return re.compile(r"\s+".join(re.escape(word) for word in phrase.split()))
+
+
+SLO_PENDING_RE = _reflow_safe("The modes are not yet invoked by any workflow")
+RUNBOOK_PENDING_RE = _reflow_safe("the canary step that invokes them is pending")
+
+# The four weekly workflow files the docs and any future wiring step
+# must agree on, so the coverage claim cannot silently shrink to the
+# workflows an operator happens to remember.
+WEEKLY_FILES = ("codeql.yml", "scorecard.yml", "fuzz.yml", "actionlint.yml")
+
+
+class WeeklyStaleWiringDocDriftTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.slo_text = SLO_DOC.read_text(encoding="utf-8")
+        cls.runbook_text = RUNBOOK.read_text(encoding="utf-8")
+        cls.canary_text = ALERT_CANARY.read_text(encoding="utf-8")
+        cls.wired = bool(_invocation_lines(cls.canary_text))
+
+    def test_wiring_state_is_decided_not_assumed(self):
+        # The detector itself: either alert-canary.yml invokes the mode
+        # on an executed line, or it does not. A rename of the mode
+        # (weekly-stale) must trip here rather than silently flipping
+        # every other case to the "wired" branch through a failed
+        # regex. A rename must update this file in the same PR.
+        if not self.wired:
+            self.assertEqual(
+                _invocation_lines(self.canary_text),
+                [],
+                "alert-canary.yml appears to reference weekly-stale "
+                "only in comments; if the mode was renamed, update the "
+                "regex in scripts/test_weekly_stale_wiring_doc_drift.py "
+                "in the same PR",
+            )
+
+    def test_slo_doc_matches_wiring_state(self):
+        if self.wired:
+            self.assertNotRegex(
+                self.slo_text,
+                SLO_PENDING_RE,
+                "alert-canary.yml invokes weekly-stale but docs/slo.md "
+                "still says the modes are not yet invoked by any "
+                "workflow; update the weekly-liveness entry to the "
+                "live-coverage wording in the wiring PR",
+            )
+        else:
+            self.assertRegex(
+                self.slo_text,
+                SLO_PENDING_RE,
+                "docs/slo.md's weekly-liveness entry does not state that "
+                "the modes are not yet invoked by any workflow, while "
+                "alert-canary.yml calls no weekly-stale mode; the "
+                "script modes' contract is being documented as live "
+                "coverage",
+            )
+
+    def test_runbook_matches_wiring_state(self):
+        if self.wired:
+            self.assertNotRegex(
+                self.runbook_text,
+                RUNBOOK_PENDING_RE,
+                "alert-canary.yml invokes weekly-stale but the runbook "
+                "still says the canary step that invokes them is "
+                "pending; update the canary section in the wiring PR",
+            )
+        else:
+            self.assertRegex(
+                self.runbook_text,
+                RUNBOOK_PENDING_RE,
+                "the failure runbook's canary section does not state "
+                "that the canary step invoking the weekly modes is "
+                "pending, while the workflow calls no weekly-stale "
+                "mode; the section is teaching live coverage that does "
+                "not exist",
+            )
+
+    def test_docs_name_all_four_weekly_files(self):
+        # The coverage claim must keep naming every weekly workflow: a
+        # doc edit that drops one file narrows the claimed coverage
+        # without any decision, and a future wiring step that checks
+        # fewer files than the docs teach is the same drift from the
+        # other side. The runbook's canary section carries the full
+        # list; the SLO entry names them with their cron slots.
+        for name, text in (
+            ("docs/slo.md", self.slo_text),
+            ("runbook", self.runbook_text),
+        ):
+            with self.subTest(doc=name):
+                for wf in WEEKLY_FILES:
+                    self.assertIn(
+                        wf,
+                        text,
+                        f"{name} no longer names {wf}; the "
+                        "weekly-liveness coverage claim must keep the "
+                        "full four-workflow list (or record a decision "
+                        "narrowing it)",
+                    )
+
+    def test_runbook_names_the_regression_suite(self):
+        # The runbook must keep pointing at the suite that pins the
+        # modes' contract, so an operator triaging a weekly-staleness
+        # alarm can find the tested half's guarantees in one hop.
+        self.assertIn(
+            "test_workflow_failure_notify_weekly_stale.sh",
+            self.runbook_text,
+            "the runbook no longer names "
+            "scripts/test_workflow_failure_notify_weekly_stale.sh; the "
+            "weekly-liveness paragraph must keep the suite reference",
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
