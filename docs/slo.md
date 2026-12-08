@@ -367,12 +367,17 @@ for all three formulae, on macOS and Linux, amd64 and arm64.
   zero — and exit 1), so a green canary run leaves a grep-able outcome
   behind and a dead query cannot read as a healthy window. The
   `run_count` the record will carry is a **window count**: the
-  `canary-run-count` query passes its lookback server-side (`gh run list
-  --created`, the Actions runs API's `created=` parameter) as well as in
-  its jq filter, so a busy day (2026-12-07: 182 alert-workflow runs in
-  24h) counts as 182 once the record is wired, not as gh's 100-run page
-  ceiling — the #846 page-ceiling class, closed here before the record
-  inherited it. **The mode is not yet invoked by any workflow**:
+  `canary-run-count` query reads the Actions API's server-computed
+  `total_count` for its lookback window (`gh api` on the workflow's
+  runs endpoint with the window passed server-side as the `created=`
+  range parameter), so a busy day (2026-12-07: 182 alert-workflow runs
+  in 24h) counts as 182 once the record is wired. This took two steps:
+  bounding the fetched page to the window server-side alone was not
+  enough — a window-bounded `--limit 100` page still reported `min(
+  runs_in_window, 100)`, and on 2026-12-08 the mode printed exactly
+  `100` while the window held 116+ runs — so the count now comes from
+  the API's own total, the #846 page-ceiling class closed for good
+  before the record inherited it. **The mode is not yet invoked by any workflow**:
   `alert-canary.yml` still calls only `canary-run-count`,
   `check-existing-issue` and `canary-body`, so no `CANARY_SUMMARY:` line
   appears in a canary run's log until an `if: always()` `canary-summary`
