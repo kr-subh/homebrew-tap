@@ -287,7 +287,7 @@ class AuditRepositoryTests(unittest.TestCase):
         self.assertIn("query failed", err.getvalue())
 
 
-class AuditPaginationTests(unittest.TestCase):
+class AuditPaginationTests(AuditRepositoryTests):
     """The closed-issue listing must be read to its end (#913).
 
     The /repos/{repo}/issues?state=closed endpoint returns closed issues
@@ -296,20 +296,10 @@ class AuditPaginationTests(unittest.TestCase):
     page 1, and the blind spot is silent: the audit reports fewer
     verdicts, not an error. These tests pin the page walk - a tracker on
     page 2 must produce a verdict - and the truncation-polarity rule at
-    the page cap. Fixtures follow the AuditRepositoryTests _patch_gh
-    pattern, keyed by the exact paged path.
+    the page cap. Fixtures reuse the AuditRepositoryTests _patch_gh
+    fixture-map pattern (subclassing it rather than copying the block,
+    so the jscpd ratchet stays clean), keyed by the exact paged path.
     """
-
-    def _patch_gh(self, responses: dict[str, str]):
-        def fake_run(argv, **_kwargs):
-            path = argv[-1]
-            if path not in responses:
-                return FakeRun(returncode=1, stderr="unexpected path {}".format(path))
-            return FakeRun(stdout=responses[path])
-
-        real_run = gate.subprocess.run
-        gate.subprocess.run = fake_run
-        self.addCleanup(setattr, gate.subprocess, "run", real_run)
 
     @staticmethod
     def _filler(count: int, start_number: int = 1) -> list[dict]:

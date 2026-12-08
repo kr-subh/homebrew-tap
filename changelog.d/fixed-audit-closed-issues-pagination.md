@@ -53,3 +53,7 @@ the accepted class.
   ratchet red at 99% with the single dead arc `157->173`. The
   while-form has no dead edge: every arc is either the loop-back or an
   explicit exit, so the ratchet stays honest without any pragma.
+- `AuditPaginationTests` now subclasses `AuditRepositoryTests` instead
+  of copying its `_patch_gh` fixture-map block, which the jscpd
+  duplication ratchet flagged as a new 13-line clone (the suite's
+  baseline is 0).
