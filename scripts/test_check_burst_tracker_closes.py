@@ -320,10 +320,12 @@ class AuditPaginationTests(unittest.TestCase):
 
     def test_tracker_on_page_two_produces_a_verdict(self):
         # The #913 shape: page 1 is 100 unrelated closed items, the
-        # closed tracker sits on page 2 behind them. The pristine
-        # page-1-only read returns no verdict for it (red-first verified
-        # against the unpaged original); the paged walk must see it.
-        page_two = self._filler(99) + [
+        # closed tracker sits on page 2 behind them, and page 2 ends
+        # short (fewer than 100 items) so the walk stops there. The
+        # pristine page-1-only read returns no verdict for it (red-first
+        # verified against the unpaged original); the paged walk must
+        # see it.
+        page_two = self._filler(98) + [
             {
                 "number": 890,
                 "title": gate.BURST_TRACKER_TITLE,
