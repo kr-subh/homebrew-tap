@@ -463,8 +463,10 @@ for all three formulae, on macOS and Linux, amd64 and arm64.
   `path filters cover invoked files` check with a
   `workflow push-concurrency gate: FAIL` banner instead of silently
   running duplicate analyses on heads a later commit supersedes (the
-  gap tracked in
-  [#869](https://github.com/kubestellar/homebrew-tap/issues/869):
+  gap tracked and closed by
+  [#869](https://github.com/kubestellar/homebrew-tap/issues/869),
+  which landed with the script half in
+  [#870](https://github.com/kubestellar/homebrew-tap/pull/870):
   `scorecard.yml` was the last bare push-triggered workflow, and
   goreleaserbot's per-formula push bursts — one commit per formula,
   seconds apart — produced seven overlapping Scorecard pairs in 30
@@ -497,11 +499,15 @@ for all three formulae, on macOS and Linux, amd64 and arm64.
   `validate-formulae.yml`'s unit-test arm still runs the mode where
   its dorny filter matches, and the mode can be reproduced locally
   with `python3 scripts/check_workflow_paths.py --pr-filter-parity`.
-  The wiring landed per the spec folded into
-  [#869](https://github.com/kubestellar/homebrew-tap/issues/869)
-  (the script half and the folded spec landed in
+  The wiring landed in
+  [#883](https://github.com/kubestellar/homebrew-tap/pull/883) per
+  the spec folded into the then-open
+  [#869](https://github.com/kubestellar/homebrew-tap/issues/869),
+  which closed as complete when #870 merged (the script half and the
+  folded spec landed in
   [#866](https://github.com/kubestellar/homebrew-tap/pull/866) and
-  [#851](https://github.com/kubestellar/homebrew-tap/issues/851)).
+  [#851](https://github.com/kubestellar/homebrew-tap/issues/851));
+  #869 is the closed record of the wiring, not an open tracker.
   The docs' wording is pinned in both directions by
   `scripts/test_check_workflow_paths_pr_parity_wiring_doc_drift.py`,
   the same discipline the weekly-stale and patrol-liveness entries

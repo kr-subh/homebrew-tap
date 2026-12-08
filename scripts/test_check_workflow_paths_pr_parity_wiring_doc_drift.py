@@ -222,18 +222,22 @@ class PrParityWiringDocDriftTests(unittest.TestCase):
         )
 
     def test_docs_name_the_tracker(self):
-        # Both docs must keep pointing at an open tracker for the
-        # wiring while it is pending, in either state, so an applier
-        # who needs the step has the spec. The folded tracker is
-        # #869; if it closes without the wiring landing, point both
-        # docs at the new tracker in the same PR.
+        # Both docs must keep pointing at the issue that carries the
+        # wiring's record, in either state, so an applier who needs
+        # the step's spec can find it. The folded tracker was #869;
+        # it closed as complete when the wiring landed (#883, per the
+        # spec folded into #869), and the docs now cite it as the
+        # closed record alongside #883 itself, so the link stays a
+        # live pointer to the spec. If the record ever moves, point
+        # both docs at the new tracker in the same PR.
         for name, text in (("docs/slo.md", self.slo_text), ("runbook", self.runbook_text)):
             with self.subTest(doc=name):
                 self.assertIn(
                     "issues/869",
                     text,
                     f"{name} no longer links #869; the PR-filter-parity "
-                    "wiring tracker is the spec for the pending step",
+                    "wiring record (the spec source, closed complete "
+                    "once #883 wired the mode) is the spec for the step",
                 )
 
     def test_runbook_names_the_manual_reproduction(self):
