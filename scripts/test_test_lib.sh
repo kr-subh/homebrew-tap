@@ -230,19 +230,23 @@ sigpipe_once() {
 # helpers, and the writer's remaining bytes after grep's match are what
 # turn into SIGPIPE. Use the repository's own largest shell script,
 # falling back to the library itself if it is missing.
+# shellcheck disable=SC2012  # sorted-by-size selection is the point; ls -S is the portable tool for it (BSD find has no -printf)
 sigpipe_hay="$(ls -S "$SCRIPT_DIR"/*.sh 2>/dev/null | head -n 1)"
 [ -n "$sigpipe_hay" ] && [ -f "$sigpipe_hay" ] || sigpipe_hay="$LIB"
 sigpipe_tmp="$(mktemp)"
 cat "$sigpipe_hay" >"$sigpipe_tmp"
 sigpipe_fails=0
+# shellcheck disable=SC2034  # the loop counter only bounds iteration count; each pass reads its result into out_i
 for i in $(seq 1 2000); do
   out_i="$(sigpipe_once assert_contains 'then')"
   case "$out_i" in *rc=0*) ;; *) sigpipe_fails=$((sigpipe_fails + 1));; esac
 done
+# shellcheck disable=SC2034  # iteration counter only; the verdict lands in out_i
 for i in $(seq 1 2000); do
   out_i="$(sigpipe_once assert_not_contains 'zz-definitely-absent-zz')"
   case "$out_i" in *rc=0*) ;; *) sigpipe_fails=$((sigpipe_fails + 1));; esac
 done
+# shellcheck disable=SC2034  # iteration counter only; the verdict lands in out_i
 for i in $(seq 1 2000); do
   out_i="$(sigpipe_once assert_grep 'then')"
   case "$out_i" in *rc=0*) ;; *) sigpipe_fails=$((sigpipe_fails + 1));; esac
