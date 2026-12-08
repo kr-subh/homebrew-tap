@@ -171,7 +171,7 @@ class AuditRepositoryTests(unittest.TestCase):
         # print the summary line with the violation count.
         self._patch_gh(
             {
-                "repos/demo/repo/issues?state=closed&per_page=100": json.dumps(
+                "repos/demo/repo/issues?state=closed&per_page=100&page=1": json.dumps(
                     [
                         {"number": 99, "title": "unrelated issue"},
                         {
@@ -210,7 +210,7 @@ class AuditRepositoryTests(unittest.TestCase):
     def test_audit_reports_clean_when_tracker_had_all_clear(self):
         self._patch_gh(
             {
-                "repos/demo/repo/issues?state=closed&per_page=100": json.dumps(
+                "repos/demo/repo/issues?state=closed&per_page=100&page=1": json.dumps(
                     [
                         {
                             "number": 100,
@@ -244,7 +244,7 @@ class AuditRepositoryTests(unittest.TestCase):
     def test_audit_with_no_closed_trackers_reports_and_exits_zero(self):
         self._patch_gh(
             {
-                "repos/demo/repo/issues?state=closed&per_page=100": json.dumps(
+                "repos/demo/repo/issues?state=closed&per_page=100&page=1": json.dumps(
                     [{"number": 1, "title": "unrelated", "closed_at": "x"}]
                 )
             }
@@ -260,7 +260,7 @@ class AuditRepositoryTests(unittest.TestCase):
         # reports none found (the dead-query case is the non-zero exit
         # below). This pins the empty-string branch in _gh_api.
         self._patch_gh(
-            {"repos/demo/repo/issues?state=closed&per_page=100": ""}
+            {"repos/demo/repo/issues?state=closed&per_page=100&page=1": ""}
         )
         verdicts = gate.audit_repository("demo/repo")
         self.assertEqual(verdicts, [])
@@ -275,7 +275,7 @@ class AuditRepositoryTests(unittest.TestCase):
         gate.subprocess.run = failing_run
         self.addCleanup(setattr, gate.subprocess, "run", real_run)
         with self.assertRaises(RuntimeError):
-            gate._gh_api("repos/demo/repo/issues?state=closed&per_page=100")
+            gate._gh_api("repos/demo/repo/issues?state=closed&per_page=100&page=1")
         # Through the CLI, the RuntimeError becomes exit 1 with the
         # query-failed line on stderr.
         buf = io.StringIO()
@@ -285,6 +285,111 @@ class AuditRepositoryTests(unittest.TestCase):
             code = gate.run_cli(["--audit", "demo/repo"])
         self.assertEqual(code, 1)
         self.assertIn("query failed", err.getvalue())
+
+
+class AuditPaginationTests(unittest.TestCase):
+    """The closed-issue listing must be read to its end (#913).
+
+    The /repos/{repo}/issues?state=closed endpoint returns closed issues
+    and closed PRs (907 items in this tap today), newest-created first.
+    A page-1-only read goes blind as merges push closed trackers past
+    page 1, and the blind spot is silent: the audit reports fewer
+    verdicts, not an error. These tests pin the page walk - a tracker on
+    page 2 must produce a verdict - and the truncation-polarity rule at
+    the page cap. Fixtures follow the AuditRepositoryTests _patch_gh
+    pattern, keyed by the exact paged path.
+    """
+
+    def _patch_gh(self, responses: dict[str, str]):
+        def fake_run(argv, **_kwargs):
+            path = argv[-1]
+            if path not in responses:
+                return FakeRun(returncode=1, stderr="unexpected path {}".format(path))
+            return FakeRun(stdout=responses[path])
+
+        real_run = gate.subprocess.run
+        gate.subprocess.run = fake_run
+        self.addCleanup(setattr, gate.subprocess, "run", real_run)
+
+    @staticmethod
+    def _filler(count: int, start_number: int = 1) -> list[dict]:
+        return [
+            {"number": n, "title": "unrelated merged PR", "closed_at": "x"}
+            for n in range(start_number, start_number + count)
+        ]
+
+    def test_tracker_on_page_two_produces_a_verdict(self):
+        # The #913 shape: page 1 is 100 unrelated closed items, the
+        # closed tracker sits on page 2 behind them. The pristine
+        # page-1-only read returns no verdict for it (red-first verified
+        # against the unpaged original); the paged walk must see it.
+        page_two = self._filler(99) + [
+            {
+                "number": 890,
+                "title": gate.BURST_TRACKER_TITLE,
+                "closed_at": "2026-12-07T11:23:15Z",
+                "state": "closed",
+            }
+        ]
+        self._patch_gh(
+            {
+                "repos/demo/repo/issues?state=closed&per_page=100&page=1": json.dumps(
+                    self._filler(100)
+                ),
+                "repos/demo/repo/issues?state=closed&per_page=100&page=2": json.dumps(
+                    page_two
+                ),
+                "repos/demo/repo/issues/890/comments?per_page=100": json.dumps([]),
+            }
+        )
+        verdicts = gate.audit_repository("demo/repo")
+        self.assertEqual([v["number"] for v in verdicts], [890])
+        self.assertFalse(verdicts[0]["compliant"])
+
+    def test_full_listing_stops_after_a_short_page(self):
+        # A 202-item listing is 3 reads: two full pages plus a 1-item
+        # page. A fourth read must never happen (the fixture map would
+        # fail it loudly if it did).
+        self._patch_gh(
+            {
+                "repos/demo/repo/issues?state=closed&per_page=100&page=1": json.dumps(
+                    self._filler(100)
+                ),
+                "repos/demo/repo/issues?state=closed&per_page=100&page=2": json.dumps(
+                    self._filler(100, start_number=101)
+                ),
+                "repos/demo/repo/issues?state=closed&per_page=100&page=3": json.dumps(
+                    self._filler(1, start_number=201)
+                ),
+            }
+        )
+        verdicts = gate.audit_repository("demo/repo")
+        self.assertEqual(verdicts, [])  # no trackers, but the walk completed
+
+    def test_empty_first_page_is_a_complete_read(self):
+        # Zero closed items: one read, one empty page, walk ends. The
+        # empty-stdout branch of _gh_api returns [] (short page), so the
+        # audit reports no closed trackers rather than looping forever.
+        self._patch_gh(
+            {"repos/demo/repo/issues?state=closed&per_page=100&page=1": ""}
+        )
+        verdicts = gate.audit_repository("demo/repo")
+        self.assertEqual(verdicts, [])
+
+    def test_listing_still_full_at_the_page_cap_fails_loudly(self):
+        # Truncation polarity: a listing still full at LISTING_PAGE_CAP
+        # must raise, never read as a complete (clean) audit - the same
+        # rule the patrol's list-runs mode carries (PR #905).
+        responses = {
+            "repos/demo/repo/issues?state=closed&per_page=100&page={}".format(
+                page
+            ): json.dumps(self._filler(100))
+            for page in range(1, gate.LISTING_PAGE_CAP + 1)
+        }
+        self._patch_gh(responses)
+        with self.assertRaises(RuntimeError) as raised:
+            gate.audit_repository("demo/repo")
+        self.assertIn("truncated read", str(raised.exception))
 
 
 if __name__ == "__main__":

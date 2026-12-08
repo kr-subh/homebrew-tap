@@ -135,6 +135,17 @@ def _gh_api(path: str) -> list[dict]:
     return json.loads(text)
 
 
+# Closed-issue listing pagination. The /repos/{repo}/issues?state=closed
+# endpoint returns closed issues AND closed PRs (907 items in this tap
+# today, 10 pages of 100), newest-created first. A page-1-only read goes
+# blind as merges push trackers past page 1 (#913), so the listing is
+# walked to its end; the page cap exists so an unexpectedly huge listing
+# fails loudly instead of reading as a complete (clean) audit - the same
+# truncation-polarity rule the patrol's list-runs mode carries (PR #905).
+LISTING_PAGE_SIZE = 100
+LISTING_PAGE_CAP = 50  # 5,000 closed items; the tap is at 907 today
+
+
 def audit_repository(repository: str) -> list[dict]:
     """Live mode: verdicts for every closed burst tracker in repository.
 
@@ -142,13 +153,30 @@ def audit_repository(repository: str) -> list[dict]:
     the order the API returns them. Network reads only; nothing is
     written.
     """
-    issues = _gh_api(
-        "repos/{}/issues?state=closed&per_page=100".format(repository)
-    )
+    issues: list[dict] = []
+    for page in range(1, LISTING_PAGE_CAP + 1):
+        batch = _gh_api(
+            "repos/{}/issues?state=closed&per_page={}&page={}".format(
+                repository, LISTING_PAGE_SIZE, page
+            )
+        )
+        issues.extend(batch)
+        if len(batch) < LISTING_PAGE_SIZE:
+            break  # short page: the listing is exhausted
+        if page == LISTING_PAGE_CAP:
+            raise RuntimeError(
+                "closed-issue listing for {} still full at page {} "
+                "(> {} items); refusing to audit a truncated read".format(
+                    repository, page, LISTING_PAGE_CAP * LISTING_PAGE_SIZE
+                )
+            )
     verdicts = []
     for issue in issues:
         if issue.get("title") != BURST_TRACKER_TITLE:
             continue  # the listing carries every closed issue; the title is the key
+        # Single-page comments read: measured 2026-12-08, the three closed
+        # trackers carry 11/2/5 comments; the per-tracker comment volume
+        # is patrol-driven (one comment per daily run), far below 100.
         comments = _gh_api(
             "repos/{}/issues/{}/comments?per_page=100".format(
                 repository, issue["number"]
