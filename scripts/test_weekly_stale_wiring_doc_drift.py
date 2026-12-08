@@ -58,7 +58,7 @@ _WEEKLY_STALE_MODE_RE = re.compile(r"weekly-stale\b")
 # subject on BOTH sides of the wiring flip (#892, the #884 class):
 # docs/slo.md and the runbook carry several near-identical "not yet
 # invoked/wired" clauses whose own steps stay genuinely unwired
-# (CANARY_SUMMARY #837/#839, patrol-canary #837), and an un-anchored
+# (CANARY_SUMMARY, patrol-canary #837), and an un-anchored
 # wired-branch assertNotRegex scans the whole document, so the day
 # this entry flips a sibling entry's correct pending clause fails the
 # suite on a doc that is right. The parity suite false-positived on
