@@ -78,6 +78,30 @@ never wrong in either state, but the echoed count was; treat any count of
 exactly 100 on a busy day in a run log predating the `total_count` fix as a
 page ceiling, not a window count.
 
+The patrol's own list walk carries the same rule one tier up, because its
+page cap could truncate without any signal: `startup_failure_patrol.sh
+list-runs` walks up to 10 pages of 100 raw `startup_failure` runs
+(`MAX_PAGES`), and before the guard landed, a window holding more than
+1000 raw runs stopped at the cap with exit 0 and no marker anywhere — the
+workflow's `run_count`, the burst body's counts and the `PATROL_SUMMARY`
+record would all have carried 1000 (the cap, not the window), dropping
+exactly the oldest runs that establish burst duration. The walk now reads
+the API's server-computed `total_count` for the same window (the field
+`canary-run-count` reads, same mechanism) and **fails the patrol run**
+when the window holds more than the cap fetched: a red `Startup Failure
+Patrol` run whose `List startup_failure runs in the lookback window` step
+log says `page cap truncated the window` is that mode — the diagnostic
+names both numbers (the API's window total and the fetched total) and the
+remedy (raise `MAX_PAGES` in `scripts/startup_failure_patrol.sh`); the
+burst is real and likely larger than the last filed issue says, so verify
+the window by hand against the Actions API while the cap is raised. A
+capped walk whose response carried no `total_count` at all fails the same
+way (`carried no total_count to verify the window against`) rather than
+assuming the window was complete. Distinguish both from the patrol's
+ordinary red runs: a failed query says `gh api failed`, and a failing
+patrol *step* (not the query) is the alert workflow's own
+`workflow_run` arm firing on `Workflow failure: Startup Failure Patrol`.
+
 The weekly workflows are covered by the canary's weekly-liveness half (the
 modes landed; the canary step that invokes them is pending): this runbook's
 alert fires only on `workflow_run` `completed` events, so a weekly-cron

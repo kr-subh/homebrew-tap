@@ -352,6 +352,17 @@ for all three formulae, on macOS and Linux, amd64 and arm64.
   `list-runs` and `patrol-body` modes stay stdout-only unchanged (the
   workflow captures the former in a command substitution and greps it
   for the run count; the latter's stdout becomes the issue body).
+  The `run_count` the record carries is the count of runs the list
+  walk actually collected, and that walk can no longer report a
+  ceiling as a window: its 10-page cap used to end a 1000+-raw-run
+  window with exit 0 and no marker (the #846 page-ceiling class one
+  tier up), so the record would have carried the cap as if it were
+  the window; the walk now cross-checks the API's server-computed
+  `total_count` for the same window (the same field the canary's
+  `canary-run-count` reads) and exits 1 on a capped window it could
+  not cover — which surfaces as `query_error`/run_count `unknown`
+  in the record through the list step's failed outcome, not as a
+  burst with a silently short count.
 - **Alert-canary health** will have the matching structured-summary record
   for the canary itself once the workflow step that invokes it lands:
   `scripts/workflow_failure_notify.sh` (tested in
