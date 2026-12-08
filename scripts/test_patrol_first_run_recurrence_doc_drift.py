@@ -122,6 +122,36 @@ SECOND_FIRING_ISSUE = "#890"
 SECOND_FIRING_COUNT = "92 in-window runs"
 SECOND_FIRING_BRANCHES = "17 branches"
 
+# The 2026-12-08 third firing: the patrol's third consecutive daily
+# detection, and the first whose fresh filing was *caused* by a
+# premature close of the prior tracker (record PR #893's `Closes #890`
+# keyword closed the Dec-7 tracker at 2026-12-07T11:23:15Z while the
+# burst was verifiably live, so the patrol had no open tracker to
+# comment on and forked the count record into a third issue, #906).
+# Pinned for the same reason as the Dec-7 constants: without them the
+# firing history can silently regress to a two-day framing.
+RECURRENCE_2026_12_08_HEADING = (
+    "#### The burst's third day, and the patrol's third firing"
+    " (2026-12-08 record)"
+)
+THIRD_FIRING_RUN_ID = "48018710200"
+THIRD_FIRING_ISSUE = "#906"
+THIRD_FIRING_COUNT = "66 in-window runs"
+THIRD_FIRING_BRANCHES = "15 branches"
+# The premature-close causal chain unique to this firing: the closing
+# keyword, the closed tracker, and the audit verdict that flags it.
+THIRD_FIRING_CLOSING_PR = "#893"
+THIRD_FIRING_CLOSED_TRACKER = "#890"
+THIRD_FIRING_KEYWORD = "closed at 2026-12-07T11:23:15Z by the merge of the"
+# The Closing the Loop receipt line: the predicted cost realized on the
+# next firing, so the ban's scope statement is anchored to the event
+# that proved it, not left as an abstract warning.
+CLOSE_COST_RECEIPT = "That cost was realized on the very"
+CLOSE_COST_RECEIPT_ISSUE = "third fresh issue"
+# The org-wide still-100% line's unique evidence: the newest success
+# timestamp for this repository, which dates the zero-success streak.
+THIRD_FIRING_LAST_SUCCESS = "2026-11-30T07:49:54Z"
+
 
 class PatrolFirstRunRecurrenceDocDriftTests(unittest.TestCase):
     @classmethod
@@ -306,6 +336,98 @@ class PatrolFirstRunRecurrenceDocDriftTests(unittest.TestCase):
                     "the run count and branch spread are the firing's "
                     "sizing basis; update them only with re-verified "
                     "API counts",
+                )
+
+    # ------------------------------------------------------------------
+    # 5. The 2026-12-08 third firing (kubestellar/homebrew-tap#906).
+    # ------------------------------------------------------------------
+    def test_third_firing_heading_exists(self):
+        self.assertIn(
+            RECURRENCE_2026_12_08_HEADING,
+            self.runbook_text,
+            "the 2026-12-08 third-firing record subsection was renamed "
+            "or removed; without it the patrol's third consecutive "
+            "daily detection has no record in the runbook the burst "
+            "issue's body points readers at",
+        )
+
+    def test_third_firing_cites_the_run_and_issue(self):
+        for fact in (THIRD_FIRING_RUN_ID, THIRD_FIRING_ISSUE):
+            with self.subTest(fact=fact):
+                self.assertIn(
+                    fact,
+                    self.runbook_text,
+                    f"the 2026-12-08 record no longer cites {fact!r}; "
+                    "the run id and the auto-filed tracker are what "
+                    "make the third-firing claim checkable from the "
+                    "Actions API and the issue tracker",
+                )
+
+    def test_third_firing_pins_the_window_counts(self):
+        for fact in (THIRD_FIRING_COUNT, THIRD_FIRING_BRANCHES):
+            with self.subTest(fact=fact):
+                self.assertIn(
+                    fact,
+                    self.runbook_text,
+                    f"the 2026-12-08 record no longer pins {fact!r}; "
+                    "the run count and branch spread are the firing's "
+                    "sizing basis; update them only with re-verified "
+                    "API counts",
+                )
+
+    def test_third_firing_records_the_premature_close_cause(self):
+        # This firing filed rather than commented *because* record PR
+        # #893's `Closes #890` keyword closed the prior tracker while
+        # the burst was live - the exact cost the Closing the Loop
+        # closing-keyword ban predicts. Without this pin the third
+        # filing reads like ordinary dedup behavior (no open tracker)
+        # and the ban's second realized cost disappears from the
+        # record.
+        for fact in (
+            THIRD_FIRING_CLOSING_PR,
+            THIRD_FIRING_CLOSED_TRACKER,
+            THIRD_FIRING_KEYWORD,
+        ):
+            with self.subTest(fact=fact):
+                self.assertIn(
+                    fact,
+                    self.runbook_text,
+                    f"the 2026-12-08 record no longer cites {fact!r}; "
+                    "the causal chain from #893's closing keyword to "
+                    "this firing's fresh filing is the measured cost "
+                    "of the second premature close and must stay "
+                    "checkable against the issue timeline",
+                )
+
+    def test_third_firing_pins_the_zero_success_streak_anchor(self):
+        # "Still zero `pull_request_target` successes" is checkable
+        # only against a dated anchor; the newest success timestamp is
+        # that anchor for this firing's record.
+        self.assertIn(
+            THIRD_FIRING_LAST_SUCCESS,
+            self.runbook_text,
+            "the 2026-12-08 record no longer dates the newest "
+            "`pull_request_target` success; without the timestamp the "
+            "zero-success streak claim cannot be re-verified from the "
+            "Actions API",
+        )
+
+    def test_closing_the_loop_carries_the_realized_cost_receipt(self):
+        # The Closing the Loop widening bullet predicted the cost of a
+        # premature close (a fresh issue instead of a dated comment);
+        # the Dec-8 firing realized it. The receipt line pins the
+        # prediction to the event that proved it, so the ban reads as
+        # evidence-backed rather than precautionary.
+        for fact in (CLOSE_COST_RECEIPT, CLOSE_COST_RECEIPT_ISSUE):
+            with self.subTest(fact=fact):
+                self.assertIn(
+                    fact,
+                    self.runbook_text,
+                    f"the Closing the Loop section no longer carries "
+                    f"{fact!r}; the predicted cost of the #893 keyword "
+                    "close was realized by the Dec-8 firing and the "
+                    "receipt is what keeps the ban anchored to a real "
+                    "event",
                 )
 
 
