@@ -348,6 +348,64 @@ firing forward #890 is the running count record for the class in this
 repository; its dated patrol comments (or the clean-window all-clear the
 Closing the Loop section describes) are the tracker's continuation.
 
+#### The burst's third day, and the patrol's third firing (2026-12-08 record)
+
+The burst ran into a third consecutive day the patrol covered, and the
+patrol filed it again: run
+[48018710200](https://github.com/kubestellar/homebrew-tap/actions/runs/48018710200)
+(2026-12-08 08:21 UTC, `success`, `PATROL_SUMMARY:
+{"status":"burst","run_count":"66","lookback_hours":26,"action":"issue"}`)
+found **66 in-window runs across 15 branches** (26-hour lookback, i.e.
+from 2026-12-07 ~06:21 UTC; re-derived from the Actions API: 42 on
+2026-12-07 through the 16:28:58Z event, 24 on 2026-12-08 through the
+04:54:17Z event - the four dependabot bumps of Dec-7 morning, PR #893's
+record branch and the `scanner/fix-884`,
+`quality/fix-env-i-coverage-blind-spot` and
+`telemetry/patrol-list-runs-exact-count` branches among the 15). Per
+workflow: PR Verifier 20, Copilot PR Automation 16, Greetings 15, AI
+Fix with Copilot 15. Still zero `pull_request_target` successes in
+this repository since 2026-11-30T07:49:54Z (the newest success on
+record), and the four workflow files remain unchanged since `bf2132a`
+(2026-11-10).
+
+The reason this firing *filed* rather than commented is the second
+premature close the Closing the Loop section's audit records, and it is
+worth reading as the exact cost the closing-keyword ban predicts: the
+Dec-7 tracker
+[#890](https://github.com/kubestellar/homebrew-tap/issues/890) was
+closed at 2026-12-07T11:23:15Z by the merge of the *record* PR
+[#893](https://github.com/kubestellar/homebrew-tap/pull/893) (its body
+carried `Closes #890`) with in-class runs still appearing in this
+repository hours later (through 16:28:58Z) and the burst verifiably
+live in every sibling; `scripts/check_burst_tracker_closes.py --audit`
+flags it as a contract violation (closed with no clean-window all-clear
+comment on its timeline), the same verdict it returns for #867. The
+consequence landed on this firing: with no open tracker to comment on,
+the patrol's dedup arm could not attach the Dec-8 window to the Dec-7
+timeline, so the count record forked into a third issue,
+[#906](https://github.com/kubestellar/homebrew-tap/issues/906), and the
+per-day continuity (Dec-6 #867 → Dec-7 #890 → Dec-8 #906) now lives
+only in this runbook's dated subsections.
+
+The classification is re-derived per the ladder, not inherited: same
+signature on the newest window run
+([47990080047](https://github.com/kubestellar/homebrew-tap/actions/runs/47990080047),
+PR Verifier, 04:54:17Z: zero jobs from the runs/jobs API), and
+sibling-correlated across all five siblings in the same window
+(`kubestellar-mcp` at 08:21:35Z, `console-marketplace` at 08:20:08Z,
+`docs` at 07:57:20Z, `console-kb` at 07:16:26Z, `console` at
+07:42:17Z). At 2026-12-08 ~18:00Z the burst was still 100% in-class
+org-wide - every `pull_request_target` run of the day in all six
+repositories concluded `startup_failure` (this repository 32 through
+12:06:10Z, `console` 517 through 17:57:13Z, `console-kb` 63, `docs` 71,
+`console-marketplace` 77, `kubestellar-mcp` 58) with zero successes -
+while `pull_request`-triggered workflows in the same repositories
+succeeded on the same heads. The response ladder's step 2 applies: no
+workflow churn. From this firing forward #906 is the running count
+record for the class in this repository; its dated patrol comments (or
+the clean-window all-clear the Closing the Loop section describes) are
+the tracker's continuation.
+
 ### Why it is not a local defect
 
 - The four workflow files are byte-identical between the failing head
@@ -529,7 +587,16 @@ done
   *fresh* issue rather than comment on the existing one (#867 closed
   06:11:38Z, re-filed as #890 at 08:24:03Z by the same patrol), and the
   clean-window all-clear the closed issue was waiting for lands on a dead
-  timeline no maintainer is watching.
+  timeline no maintainer is watching. **That cost was realized on the very
+  next firing:** #893's `Closes #890` closed the Dec-7 tracker while the
+  burst ran on, and the patrol's Dec-8 08:21 UTC firing - finding no open
+  tracker to comment on - filed
+  [#906](https://github.com/kubestellar/homebrew-tap/issues/906) as a
+  third fresh issue, so the per-day count record is now split across
+  three issues (#867, #890, #906) instead of continuing as dated comments
+  on one. The ban's scope statement ("ANY PR kind - fix, record, or
+  docs") was written from exactly this shape two days before it fired
+  again; this line is the receipt.
 - **The close event itself is audited, not just trusted.**
   `scripts/check_burst_tracker_closes.py` re-derives the contract
   post-hoc: for each closed issue matching the burst-tracker title, a
