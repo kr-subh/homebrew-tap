@@ -39,3 +39,17 @@ simply omitted from the verdict list, `--audit` exits 0, and the
 runbook's per-day continuity record (#867 -> #890 -> #906) loses its
 close-event receipts as merges accumulate - the defining property of
 the accepted class.
+
+## Follow-up repairs (same PR)
+
+- The page-cap test's fixture map was shrunk from 50 pages to 3 (the
+  cap is patched down for the test's duration) so the suite's fixture
+  payload stays small.
+- The page walk was restructured from a `for page in range(...)` loop
+  to an explicit `while True` with `break`/`raise` exits. The for-form
+  carried a structurally unreachable range-exhaustion edge (at the
+  final page the walk always breaks or raises, so the for-statement
+  never falls through to its natural end), which left the 100% branch
+  ratchet red at 99% with the single dead arc `157->173`. The
+  while-form has no dead edge: every arc is either the loop-back or an
+  explicit exit, so the ratchet stays honest without any pragma.

@@ -154,7 +154,9 @@ def audit_repository(repository: str) -> list[dict]:
     written.
     """
     issues: list[dict] = []
-    for page in range(1, LISTING_PAGE_CAP + 1):
+    page = 0
+    while True:
+        page += 1
         batch = _gh_api(
             "repos/{}/issues?state=closed&per_page={}&page={}".format(
                 repository, LISTING_PAGE_SIZE, page
@@ -163,7 +165,7 @@ def audit_repository(repository: str) -> list[dict]:
         issues.extend(batch)
         if len(batch) < LISTING_PAGE_SIZE:
             break  # short page: the listing is exhausted
-        if page == LISTING_PAGE_CAP:
+        if page >= LISTING_PAGE_CAP:
             raise RuntimeError(
                 "closed-issue listing for {} still full at page {} "
                 "(> {} items); refusing to audit a truncated read".format(
