@@ -29,6 +29,19 @@ The alert workflow itself is monitored by
 `Workflow failure: Open Issue on Scheduled Workflow Failure`. Check whether the
 workflow was disabled (60 days of inactivity) or its trigger list was broken.
 
+A red run of the alert workflow, the patrol, or the canary whose
+`Check for existing open issue` step log says `gh issue list failed` is
+the **dead dedup query** mode: the dedup step's query itself failed
+(rate limit, API outage, expired token), and the step fails the job
+instead of reporting `exists=false`. A dedup query that fails and reads
+as "no open issue" would have each of the three workflows file a
+*duplicate* tracker/issue for something an open issue was already
+tracking, so the failed-query-is-fatal policy is deliberate — the same
+rule the canary's run-count query follows. Nothing was filed by that
+run; re-run the workflow (or wait for its next trigger) once the `gh`
+failure clears, and check whether the burst/failure it was about to
+dedup onto is still open before assuming it needs re-filing.
+
 The canary will cover the patrol's own liveness too once the workflow step
 tracked in
 [#837](https://github.com/kubestellar/homebrew-tap/issues/837) lands: a
