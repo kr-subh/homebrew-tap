@@ -381,7 +381,13 @@ class AuditPaginationTests(unittest.TestCase):
     def test_listing_still_full_at_the_page_cap_fails_loudly(self):
         # Truncation polarity: a listing still full at LISTING_PAGE_CAP
         # must raise, never read as a complete (clean) audit - the same
-        # rule the patrol's list-runs mode carries (PR #905).
+        # rule the patrol's list-runs mode carries (PR #905). The cap is
+        # shrunk to 3 pages for the test so the fixture map stays small
+        # while the walk itself, the full-page reads, and the raise at
+        # the cap all execute exactly as they do at the real cap.
+        real_cap = gate.LISTING_PAGE_CAP
+        gate.LISTING_PAGE_CAP = 3
+        self.addCleanup(setattr, gate, "LISTING_PAGE_CAP", real_cap)
         responses = {
             "repos/demo/repo/issues?state=closed&per_page=100&page={}".format(
                 page
