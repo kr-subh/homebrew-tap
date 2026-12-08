@@ -622,7 +622,16 @@ done
   `unittest_summary.sh` glob (fixtures, no network); the live `--audit`
   mode reads the real tracker timeline and is specified to run from the
   patrol workflow after a workflows-capable lane wires it (the same
-  hand-off shape the parity gate and the canary steps used).
+  hand-off shape the parity gate and the canary steps used). The
+  `--audit` mode reads the closed-issue listing to its end (a paged walk
+  over every closed issue and closed PR, not a page-1-only read - the
+  tap crossed 900 closed items in December 2026 and every merged PR
+  pushes older trackers toward page 1's edge, the blind spot #913
+  fixed); a listing still full at the walk's page cap fails loudly
+  rather than auditing a truncated read, and each tracker's comment
+  read stays single-page (measured 2026-12-08 at 11/2/5 comments across
+  the three then-closed trackers - patrol-driven, one comment per daily
+  run).
 - **For a `Startup Failure Patrol` failure specifically, "passes on `main`"
   means a completed patrol run, not a green lint gate.** The patrol has a
   `workflow_dispatch` trigger precisely so a fix can be verified without
