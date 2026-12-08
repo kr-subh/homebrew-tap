@@ -193,7 +193,7 @@ stub="$work_dir/stub-gh"
 mkdir -p "$stub"
 cat > "$stub/gh" <<STUB
 #!/usr/bin/env bash
-if [ "\$1" = "run" ] && [ "\$2" = "list" ]; then
+if [ "\$1" = "api" ]; then
   printf '3'
   exit 0
 fi
