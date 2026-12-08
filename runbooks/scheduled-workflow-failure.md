@@ -194,8 +194,11 @@ reported stale with `age_hours=unknown` — never fresh.
    line says.
 10. For a `workflow PR-filter parity gate: FAIL` banner (the gate mode
    `scripts/check_workflow_paths.py --pr-filter-parity`, run by the
-   `workflow-paths` job of `actionlint`, wired per the spec folded into
-   [#869](https://github.com/kubestellar/homebrew-tap/issues/869)): one
+   `workflow-paths` job of `actionlint`, wired in
+   [#883](https://github.com/kubestellar/homebrew-tap/pull/883) per
+   the spec folded into
+   [#869](https://github.com/kubestellar/homebrew-tap/issues/869),
+   now closed as complete): one
    workflow's `detect-changes` dorny paths-filter list and its
    `on.push.paths` list disagree, meaning the two copies of the same
    PR-relevance list that gate the main job for `pull_request` and
