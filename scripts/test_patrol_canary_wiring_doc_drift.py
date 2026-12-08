@@ -20,9 +20,15 @@ patrol-less day's runs from every future window.
 
 The same document already carries the convention for this state: its
 ``PATROL_SUMMARY`` and ``CANARY_SUMMARY`` entries both say "The mode is
-not yet invoked by any workflow" while their wiring PRs (#855, and the
-canary-summary wiring tracked in #839) are open. These tests hold the
-patrol-liveness entry to that convention, in both directions:
+not yet invoked by any workflow" while their wiring steps stay pending
+(#855 for the patrol record, and the canary-summary step whose
+contract the slo.md Alert-canary health entry documents; the
+canary-summary half is pinned by its own suite,
+``scripts/test_canary_summary_wiring_doc_drift.py``, per #901 - an
+earlier revision of this comment cited #839 as that wiring's tracker,
+but #839 is the closed nightly-clobber postmortem, not a wiring
+tracker). These tests hold the patrol-liveness entry to that
+convention, in both directions:
 
 - while the workflow lacks a patrol-liveness step, both docs must say
   the step is **not yet** wired (present-tense coverage claims fail);
@@ -68,7 +74,7 @@ _PATROL_CANARY_MODE_RE = re.compile(r"patrol-canary-run-count")
 # subject on BOTH sides of the wiring flip (#892, the #884 class):
 # docs/slo.md and the runbook carry several near-identical "not yet
 # invoked/wired" clauses whose own steps stay genuinely unwired
-# (CANARY_SUMMARY #837/#839, weekly-stale #877), and an un-anchored
+# (CANARY_SUMMARY, weekly-stale), and an un-anchored
 # wired-branch assertNotRegex scans the whole document, so the day
 # this entry flips a sibling entry's correct pending clause fails the
 # suite on a doc that is right. The parity suite false-positived on

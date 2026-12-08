@@ -89,7 +89,8 @@ def _reflow_safe(phrase: str) -> re.Pattern[str]:
 # another entry's pending clause is impossible in either wiring
 # state: the CANARY_SUMMARY and weekly-stale entries of docs/slo.md
 # carry near-identical "The mode is not yet invoked by any workflow"
-# wording while their own steps stay unwired (#837, #839), and the
+# wording while their own steps stay unwired (patrol-canary #837;
+# canary-summary), and the
 # un-anchored wired-branch regex tripped on exactly that wording the
 # day the parity wiring landed (#884: the mode was wired, the parity
 # bullet dropped its clause, and the suite still failed on the
