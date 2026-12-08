@@ -203,6 +203,60 @@ case "$out" in
 esac
 
 # ------------------------------------------------------------------
+# assert_* — the grep must not SIGPIPE the printf writer
+# ------------------------------------------------------------------
+# `set -o pipefail` plus `grep -q` is a race: grep -q exits as soon as
+# it matches while printf is still writing, so the writer can take
+# SIGPIPE (exit 141) and pipefail reports the whole pipeline failed
+# even though the needle IS present. The helpers pipe to plain grep
+# with stdout redirected instead, which reads all stdin and cannot
+# race the writer. Hammer each helper with a large haystack (the
+# usage-header assertions pipe ~30KB scripts through these) and fail
+# on ANY false negative: a regression to `grep -q` flakes at roughly
+# 0.5-1.5% per call, so 2000 iterations per helper make it
+# overwhelmingly likely to catch at least one (measured: the -q shape
+# fails ~30/2000 on this haystack). Each iteration runs in its own
+# sub-shell with `set -uo pipefail` and the sourced library, matching
+# how real test files use the helpers.
+# sigpipe_once <helper-name> <needle> — run one assertion through the
+# sourced library under `set -uo pipefail` and print the exit code.
+sigpipe_once() {
+  local helper="$1" needle="$2"
+  bash -c 'set -uo pipefail; source "$1"; fail_count=0; big="$(cat "$2")"; '"$helper"' sigpipe-race "$big" "$3" "SIGPIPE false negative"; echo "rc=$?"' _ "$LIB" "$sigpipe_tmp" "$needle"
+}
+
+# The haystack must be big for the race to be exercisable: the
+# high-exposure call sites pipe whole scripts (~30-38KB) through these
+# helpers, and the writer's remaining bytes after grep's match are what
+# turn into SIGPIPE. Use the repository's own largest shell script,
+# falling back to the library itself if it is missing.
+# shellcheck disable=SC2012  # sorted-by-size selection is the point; ls -S is the portable tool for it (BSD find has no -printf)
+sigpipe_hay="$(ls -S "$SCRIPT_DIR"/*.sh 2>/dev/null | head -n 1)"
+[ -n "$sigpipe_hay" ] && [ -f "$sigpipe_hay" ] || sigpipe_hay="$LIB"
+sigpipe_tmp="$(mktemp)"
+cat "$sigpipe_hay" >"$sigpipe_tmp"
+sigpipe_fails=0
+# shellcheck disable=SC2034  # the loop counter only bounds iteration count; each pass reads its result into out_i
+for i in $(seq 1 2000); do
+  out_i="$(sigpipe_once assert_contains 'then')"
+  case "$out_i" in *rc=0*) ;; *) sigpipe_fails=$((sigpipe_fails + 1));; esac
+done
+# shellcheck disable=SC2034  # iteration counter only; the verdict lands in out_i
+for i in $(seq 1 2000); do
+  out_i="$(sigpipe_once assert_not_contains 'zz-definitely-absent-zz')"
+  case "$out_i" in *rc=0*) ;; *) sigpipe_fails=$((sigpipe_fails + 1));; esac
+done
+# shellcheck disable=SC2034  # iteration counter only; the verdict lands in out_i
+for i in $(seq 1 2000); do
+  out_i="$(sigpipe_once assert_grep 'then')"
+  case "$out_i" in *rc=0*) ;; *) sigpipe_fails=$((sigpipe_fails + 1));; esac
+done
+rm -f "$sigpipe_tmp"
+if [ "$sigpipe_fails" -gt 0 ]; then
+  note "assert_*/sigpipe-race" "$sigpipe_fails/6000 iterations returned a wrong verdict (SIGPIPE race in a helper's grep pipeline)"
+fi
+
+# ------------------------------------------------------------------
 # assert_exit_code — argument order is (expected, actual)
 # ------------------------------------------------------------------
 run_snippet 'fail_count=0; assert_exit_code case-a 0 0; echo "rc=$?"; echo "fc=$fail_count"'
