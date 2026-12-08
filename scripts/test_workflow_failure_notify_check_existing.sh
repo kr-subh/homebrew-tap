@@ -4,10 +4,11 @@
 #
 # Guards the extracted-from-inline-bash contract for the "Check for
 # existing open issue" step in
-# .github/workflows/scheduled-workflow-failure-issue.yml, which (unlike
-# the comment-body/issue-body/failed-jobs steps in the same workflow)
-# previously inlined its `gh issue list … --jq …` dedup snippet
-# untested:
+# .github/workflows/scheduled-workflow-failure-issue.yml (and the same
+# dedup step in startup-failure-patrol.yml and alert-canary.yml), which
+# (unlike the comment-body/issue-body/failed-jobs steps in the alert
+# workflow) previously inlined its `gh issue list … --jq …` dedup
+# snippet untested:
 #
 #   1. the mode calls `gh issue list --repo <REPOSITORY> --state open
 #      --label workflow-failure --search 'in:title "..."' --json
@@ -22,7 +23,21 @@
 #   4. the `--search` term is built from the exact workflow name (so a
 #      future edit cannot widen it and risk a false-positive dedup);
 #   5. missing REPOSITORY or WORKFLOW_NAME fails fast with exit 1 and a
-#      "missing required env var" message.
+#      "missing required env var" message;
+#   6. a FAILED `gh issue list` query exits 1 with a diagnostic on
+#      stderr and prints NO `exists=` line on stdout — never
+#      `exists=false`. Before the failed-query-is-fatal policy, a dead
+#      dedup query (rate limit, API outage, expired token) read as "no
+#      open issue" in all three calling workflows
+#      (scheduled-workflow-failure-issue.yml, startup-failure-patrol.yml,
+#      alert-canary.yml), each of which then filed a duplicate
+#      tracker/issue for something an open issue was already tracking;
+#   7. a query that succeeds while warning on stderr keeps the warning
+#      off stdout: stdout is still exactly the two-line contract (or
+#      the one-line `exists=false`), so a successful-but-warned query
+#      cannot corrupt the issue_number line the workflow strips with
+#      sed — the same stream-separation contract canary-run-count's
+#      suite holds its mode to.
 #
 # Usage: scripts/test_workflow_failure_notify_check_existing.sh
 # Exit status: 0 if all assertions pass, 1 otherwise.
@@ -53,6 +68,25 @@ if [ "\$1" != "issue" ] || [ "\$2" != "list" ]; then
 fi
 printf '%s' "$jq_result"
 exit 0
+STUB
+  chmod +x "$dir/gh"
+}
+
+# make_failing_stub_gh <dir>
+# Writes a fake `gh` on PATH whose `gh issue list` FAILS (exit 1) with
+# a diagnostic on stderr — the dead-query case (rate limit, API outage,
+# expired token) case 6 pins.
+make_failing_stub_gh() {
+  local dir="$1"
+  mkdir -p "$dir"
+  cat > "$dir/gh" <<STUB
+#!/usr/bin/env bash
+if [ "\$1" != "issue" ] || [ "\$2" != "list" ]; then
+  echo "unexpected gh invocation: \$*" >&2
+  exit 99
+fi
+echo "gh: error rate limit exceeded" >&2
+exit 1
 STUB
   chmod +x "$dir/gh"
 }
@@ -124,7 +158,57 @@ assert_exit_code "missing WORKFLOW_NAME exit" 1 "$code"
 assert_contains "missing WORKFLOW_NAME message" "$output" \
   'missing required env var WORKFLOW_NAME'
 
-# --- Case 6: unknown-mode error message now lists check-existing-issue ---
+# --- Case 6: a FAILED gh query is fatal — never exists=false ---
+# The silent branch was the empty-$existing path: any gh failure handed
+# the mode to exists=false/exit 0, which every calling workflow reads
+# as "no open issue" and files a duplicate tracker/issue for. Red-first
+# verified against the pristine mode: this case fails there (the mode
+# printed exists=false and exited 0).
+stub_dead="$work_dir/stub-dead"
+make_failing_stub_gh "$stub_dead"
+output=$(PATH="$stub_dead:$PATH" \
+  REPOSITORY="kubestellar/homebrew-tap" WORKFLOW_NAME="Fuzzing" \
+  "$SCRIPT" check-existing-issue 2>&1)
+code=$?
+assert_exit_code "dead-query exit" 1 "$code"
+assert_contains "dead-query diagnostic" "$output" \
+  "gh issue list failed for repo=kubestellar/homebrew-tap workflow=Fuzzing"
+assert_not_contains "dead-query never prints exists=false" "$output" "exists="
+assert_not_contains "dead-query never prints an issue number" "$output" "issue_number"
+
+# --- Case 7: a successful query that warns on stderr stays off stdout ---
+# gh can exit 0 while writing warnings to stderr (rate-limit notices,
+# deprecation warnings). The workflow strips the issue_number line with
+# sed, so a warning merged into stdout would corrupt that strip exactly
+# the way canary-run-count's multi-line count once did.
+stub_warn="$work_dir/stub-warn"
+mkdir -p "$stub_warn"
+cat > "$stub_warn/gh" <<STUB
+#!/usr/bin/env bash
+if [ "\$1" != "issue" ] || [ "\$2" != "list" ]; then
+  echo "unexpected gh invocation: \$*" >&2
+  exit 99
+fi
+echo "gh: warning deprecation notice" >&2
+printf '4321'
+exit 0
+STUB
+chmod +x "$stub_warn/gh"
+stdout_only=$(PATH="$stub_warn:$PATH" \
+  REPOSITORY="kubestellar/homebrew-tap" WORKFLOW_NAME="Fuzzing" \
+  "$SCRIPT" check-existing-issue 2>/dev/null)
+code=$?
+assert_exit_code "warned-query exit" 0 "$code"
+assert_contains "warned-query stdout keeps exists=true" "$stdout_only" "exists=true"
+assert_contains "warned-query stdout keeps issue_number" "$stdout_only" "issue_number=4321"
+assert_not_contains "warned-query stdout has no warning text" "$stdout_only" "deprecation notice"
+warned_all=$(PATH="$stub_warn:$PATH" \
+  REPOSITORY="kubestellar/homebrew-tap" WORKFLOW_NAME="Fuzzing" \
+  "$SCRIPT" check-existing-issue 2>&1)
+assert_contains "warned-query warning stays visible on stderr" "$warned_all" \
+  "deprecation notice"
+
+# --- Case 8: unknown-mode error message now lists check-existing-issue ---
 output=$("$SCRIPT" not-a-real-mode 2>&1)
 code=$?
 assert_exit_code "unknown mode still exits 1" 1 "$code"
