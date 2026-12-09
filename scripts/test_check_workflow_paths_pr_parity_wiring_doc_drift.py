@@ -36,6 +36,13 @@ Detection is deliberately on the wiring act, a non-comment line of
 the workflow carrying the mode flag, not on step names or env-var
 names, so any wiring shape that invokes the mode flips the state.
 
+Both doc pins are anchored to the parity entry's own subject on
+BOTH sides of the flip (#884): the un-anchored wired-branch pin
+matched the CANARY_SUMMARY entry's identical pending clause while
+that step is still genuinely unwired (#837), so the suite failed the
+day the parity wiring landed even though the parity bullet itself
+had flipped correctly.
+
 Only the standard library is used; the daily ``validate-formulae``
 run discovers this module through the same ``test_*.py`` glob as
 every other scripts/ suite, so it runs even on doc-only PRs that
@@ -77,17 +84,35 @@ def _reflow_safe(phrase: str) -> re.Pattern[str]:
     return re.compile(joined)
 
 
-SLO_PENDING_RE = _reflow_safe("The mode is not yet invoked by any workflow")
-RUNBOOK_PENDING_RE = _reflow_safe("the mode is not yet wired into the")
-
-# The SLO bullet's unwired clause is anchored to its parity-gate
-# subject so a false pass from another entry's pending clause (the
-# CANARY_SUMMARY and weekly-stale entries carry near-identical
-# wording) is impossible: the parity bullet must pair the clause with
-# the parity module's own invocation, not just any "not yet invoked"
-# sentence in the document.
-SLO_PARITY_CLAUSE_RE = _reflow_safe(
+# Both SLO pins are anchored to the parity-gate entry's own subject
+# (the `actionlint.yml` workflow-paths job) so a false result from
+# another entry's pending clause is impossible in either wiring
+# state: the CANARY_SUMMARY and weekly-stale entries of docs/slo.md
+# carry near-identical "The mode is not yet invoked by any workflow"
+# wording while their own steps stay unwired (patrol-canary #837;
+# canary-summary), and the
+# un-anchored wired-branch regex tripped on exactly that wording the
+# day the parity wiring landed (#884: the mode was wired, the parity
+# bullet dropped its clause, and the suite still failed on the
+# canary-summary entry's clause five headings away). Each pin must
+# pair the clause with the parity entry's own subject, not just any
+# "not yet invoked" sentence in the document.
+SLO_PENDING_RE = _reflow_safe(
     "The mode is not yet invoked by any workflow**: `actionlint.yml`'s"
+)
+SLO_PARITY_CLAUSE_RE = SLO_PENDING_RE
+
+# The runbook's pins are anchored the same way: the unwired wording
+# the step-10 entry carried named the `workflow-paths` job of
+# `actionlint` as where the mode does NOT run, and the wired-branch
+# pin pairs the pending clause with that subject so the patrol-canary
+# section's "the step is not yet wired into `alert-canary.yml`"
+# phrase (correct while #837's step is pending) cannot satisfy or
+# trip either branch. The reflow-safe words below are the pre-#883
+# step-10 sentence verbatim.
+RUNBOOK_PENDING_RE = _reflow_safe(
+    "the mode is not yet wired into the "
+    "`workflow-paths` job of `actionlint`"
 )
 
 # The pre-correction live-coverage claim in the runbook's step 10,
@@ -197,18 +222,22 @@ class PrParityWiringDocDriftTests(unittest.TestCase):
         )
 
     def test_docs_name_the_tracker(self):
-        # Both docs must keep pointing at an open tracker for the
-        # wiring while it is pending, in either state, so an applier
-        # who needs the step has the spec. The folded tracker is
-        # #869; if it closes without the wiring landing, point both
-        # docs at the new tracker in the same PR.
+        # Both docs must keep pointing at the issue that carries the
+        # wiring's record, in either state, so an applier who needs
+        # the step's spec can find it. The folded tracker was #869;
+        # it closed as complete when the wiring landed (#883, per the
+        # spec folded into #869), and the docs now cite it as the
+        # closed record alongside #883 itself, so the link stays a
+        # live pointer to the spec. If the record ever moves, point
+        # both docs at the new tracker in the same PR.
         for name, text in (("docs/slo.md", self.slo_text), ("runbook", self.runbook_text)):
             with self.subTest(doc=name):
                 self.assertIn(
                     "issues/869",
                     text,
                     f"{name} no longer links #869; the PR-filter-parity "
-                    "wiring tracker is the spec for the pending step",
+                    "wiring record (the spec source, closed complete "
+                    "once #883 wired the mode) is the spec for the step",
                 )
 
     def test_runbook_names_the_manual_reproduction(self):

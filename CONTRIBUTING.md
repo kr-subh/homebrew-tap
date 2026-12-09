@@ -37,6 +37,46 @@ If the upstream repository does not already publish Homebrew-ready release artif
 - Run `brew audit --strict <formula>` before opening a PR.
 - Use `brew test <formula>` when the formula defines a meaningful test block.
 
+### Scripts and workflow gates
+
+Changes outside `Formula/` (anything under `scripts/`, `docs/`, `runbooks/`,
+or `.github/`) are gated by the required merge context `unit tests + drift
+check` (`validate-formulae.yml`) and, for `scripts/**` and
+`.github/workflows/**`, the `actionlint` workflow. Each command below
+reproduces one of those CI checks locally, so a red check can be reproduced
+before pushing:
+
+```bash
+# Prerequisite for the coverage gate: the hash-pinned dev lockfile CI installs
+# (use a venv; the file is generated from requirements-dev.in — do not hand-edit it)
+pip install --require-hashes -r requirements-dev.txt
+
+# "unit tests + drift check": all scripts/test_*.py (577 tests) + coverage ratchet
+scripts/unittest_summary.sh
+coverage run --source=scripts -m unittest discover --buffer -s scripts -p 'test_*.py'
+python3 scripts/coverage_gate.py --min 100 --report-only
+
+# "unit tests + drift check": all scripts/test_*.sh (36 tests)
+bash scripts/run_shell_tests.sh
+
+# "unit tests + drift check": duplication ratchet (fails only above jscpd-baseline.json)
+node scripts/jscpd-ratchet.mjs
+
+# "unit tests + drift check": formula metadata drift (version/URL/sha256 lockstep)
+python3 -u scripts/validate_formulae.py Formula
+
+# "lint shell scripts" (actionlint.yml): same flags CI uses
+shellcheck -x -P scripts scripts/*.sh
+```
+
+The two summary wrappers (`scripts/unittest_summary.sh`,
+`scripts/run_shell_tests.sh`) are the same entry points the workflow steps
+delegate to, so they print the same `UNITTEST_SUMMARY:` /
+`RUN_SHELL_TESTS_SUMMARY:` outcome records CI emits. The 100% coverage
+ratchet applies to `scripts/` as a whole — a new helper imported by a
+discovered test is included in the denominator, which is why the
+`requirements-dev.txt` install comes first.
+
 ## Release sync
 
 Formula versions, URLs, and checksums are **automatically synchronized** by GoReleaser when upstream packages are released. These fields should never be manually edited. If you notice a version mismatch, wait for the next automated release cycle or contact a maintainer to trigger an upstream release.

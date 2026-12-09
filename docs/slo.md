@@ -352,6 +352,17 @@ for all three formulae, on macOS and Linux, amd64 and arm64.
   `list-runs` and `patrol-body` modes stay stdout-only unchanged (the
   workflow captures the former in a command substitution and greps it
   for the run count; the latter's stdout becomes the issue body).
+  The `run_count` the record carries is the count of runs the list
+  walk actually collected, and that walk can no longer report a
+  ceiling as a window: its 10-page cap used to end a 1000+-raw-run
+  window with exit 0 and no marker (the #846 page-ceiling class one
+  tier up), so the record would have carried the cap as if it were
+  the window; the walk now cross-checks the API's server-computed
+  `total_count` for the same window (the same field the canary's
+  `canary-run-count` reads) and exits 1 on a capped window it could
+  not cover — which surfaces as `query_error`/run_count `unknown`
+  in the record through the list step's failed outcome, not as a
+  burst with a silently short count.
 - **Alert-canary health** will have the matching structured-summary record
   for the canary itself once the workflow step that invokes it lands:
   `scripts/workflow_failure_notify.sh` (tested in
@@ -365,11 +376,23 @@ for all three formulae, on macOS and Linux, amd64 and arm64.
   (`stale`, count 0 — the detected state, not a canary failure) from a
   failed query (`query_error`, run_count `unknown` — never a clean
   zero — and exit 1), so a green canary run leaves a grep-able outcome
-  behind and a dead query cannot read as a healthy window. **The mode is
-  not yet invoked by any workflow**: `alert-canary.yml` still calls
-  only `canary-run-count`, `check-existing-issue` and `canary-body`, so
-  no `CANARY_SUMMARY:` line appears in a canary run's log until an
-  `if: always()` `canary-summary` step is added to
+  behind and a dead query cannot read as a healthy window. The
+  `run_count` the record will carry is a **window count**: the
+  `canary-run-count` query reads the Actions API's server-computed
+  `total_count` for its lookback window (`gh api` on the workflow's
+  runs endpoint with the window passed server-side as the `created=`
+  range parameter), so a busy day (2026-12-07: 182 alert-workflow runs
+  in 24h) counts as 182 once the record is wired. This took two steps:
+  bounding the fetched page to the window server-side alone was not
+  enough — a window-bounded `--limit 100` page still reported `min(
+  runs_in_window, 100)`, and on 2026-12-08 the mode printed exactly
+  `100` while the window held 116+ runs — so the count now comes from
+  the API's own total, the #846 page-ceiling class closed for good
+  before the record inherited it. **The mode is not yet invoked by any workflow**:
+  `alert-canary.yml` still calls only `canary-run-count`,
+  `check-existing-issue` and `canary-body`, so no `CANARY_SUMMARY:` line
+  appears in a canary run's log until an `if: always()` `canary-summary`
+  step is added to
   `.github/workflows/alert-canary.yml` (that edit needs workflows-write
   access this change's author did not have). Until then, this entry
   describes the script's contract, not a live observability record —
@@ -440,8 +463,10 @@ for all three formulae, on macOS and Linux, amd64 and arm64.
   `path filters cover invoked files` check with a
   `workflow push-concurrency gate: FAIL` banner instead of silently
   running duplicate analyses on heads a later commit supersedes (the
-  gap tracked in
-  [#869](https://github.com/kubestellar/homebrew-tap/issues/869):
+  gap tracked and closed by
+  [#869](https://github.com/kubestellar/homebrew-tap/issues/869),
+  which landed with the script half in
+  [#870](https://github.com/kubestellar/homebrew-tap/pull/870):
   `scorecard.yml` was the last bare push-triggered workflow, and
   goreleaserbot's per-formula push bursts — one commit per formula,
   seconds apart — produced seven overlapping Scorecard pairs in 30
@@ -474,11 +499,15 @@ for all three formulae, on macOS and Linux, amd64 and arm64.
   `validate-formulae.yml`'s unit-test arm still runs the mode where
   its dorny filter matches, and the mode can be reproduced locally
   with `python3 scripts/check_workflow_paths.py --pr-filter-parity`.
-  The wiring landed per the spec folded into
-  [#869](https://github.com/kubestellar/homebrew-tap/issues/869)
-  (the script half and the folded spec landed in
+  The wiring landed in
+  [#883](https://github.com/kubestellar/homebrew-tap/pull/883) per
+  the spec folded into the then-open
+  [#869](https://github.com/kubestellar/homebrew-tap/issues/869),
+  which closed as complete when #870 merged (the script half and the
+  folded spec landed in
   [#866](https://github.com/kubestellar/homebrew-tap/pull/866) and
-  [#851](https://github.com/kubestellar/homebrew-tap/issues/851)).
+  [#851](https://github.com/kubestellar/homebrew-tap/issues/851));
+  #869 is the closed record of the wiring, not an open tracker.
   The docs' wording is pinned in both directions by
   `scripts/test_check_workflow_paths_pr_parity_wiring_doc_drift.py`,
   the same discipline the weekly-stale and patrol-liveness entries

@@ -108,10 +108,15 @@ fail() {
 }
 
 # assert_grep <name> <haystack> <pattern> <message> — fail unless
-# <haystack> contains <pattern> (a basic grep -q pattern).
+# <haystack> contains <pattern> (a basic grep pattern).
+#
+# grep reads stdin without -q and exits at the pattern's status, so the
+# printf writer never takes SIGPIPE under `set -o pipefail` the way it
+# can against `grep -q` (which exits as soon as it matches and races the
+# writer's remaining output; exit-status semantics are identical).
 assert_grep() {
   local name="$1" haystack="$2" pattern="$3" message="$4"
-  if ! printf '%s' "$haystack" | grep -q "$pattern"; then
+  if ! printf '%s' "$haystack" | grep "$pattern" >/dev/null; then
     fail "$name" "$message"
     return 1
   fi
@@ -119,11 +124,12 @@ assert_grep() {
 }
 
 # assert_contains <name> <haystack> <needle> — fail unless <haystack>
-# contains the literal substring <needle> (grep -qF). Dumps <haystack>
+# contains the literal substring <needle> (grep -F). Dumps <haystack>
 # on failure so the diagnostic includes the actual rendered output.
+# No -q for the SIGPIPE reason stated on assert_grep.
 assert_contains() {
   local name="$1" haystack="$2" needle="$3"
-  if ! printf '%s' "$haystack" | grep -qF "$needle"; then
+  if ! printf '%s' "$haystack" | grep -F "$needle" >/dev/null; then
     echo "FAIL ($name): expected output to contain: $needle"
     echo "--- output ---"
     printf '%s\n' "$haystack"
@@ -135,11 +141,12 @@ assert_contains() {
 }
 
 # assert_not_contains <name> <haystack> <needle> — fail if <haystack>
-# contains the literal substring <needle>. Dumps <haystack> on failure
-# so the diagnostic shows what leaked in.
+# contains the literal substring <needle> (grep -F). Dumps <haystack> on
+# failure so the diagnostic shows what leaked in.
+# No -q for the SIGPIPE reason stated on assert_grep.
 assert_not_contains() {
   local name="$1" haystack="$2" needle="$3"
-  if printf '%s' "$haystack" | grep -qF "$needle"; then
+  if printf '%s' "$haystack" | grep -F "$needle" >/dev/null; then
     echo "FAIL ($name): expected output to NOT contain: $needle"
     echo "--- output ---"
     printf '%s\n' "$haystack"

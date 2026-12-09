@@ -116,6 +116,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
             "scripts/check_workflow_timeouts.py,"
             "scripts/check_workflow_action_pins.py,"
             "scripts/check_workflow_concurrency.py,"
+            "scripts/check_burst_tracker_closes.py,"
             "scripts/lib_wiring_doc_drift.py"
         ),
         help=(
@@ -127,6 +128,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
             "scripts/check_workflow_timeouts.py,"
             "scripts/check_workflow_action_pins.py,"
             "scripts/check_workflow_concurrency.py,"
+            "scripts/check_burst_tracker_closes.py,"
             "scripts/lib_wiring_doc_drift.py)."
         ),
     )

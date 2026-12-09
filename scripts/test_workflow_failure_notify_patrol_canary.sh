@@ -17,15 +17,23 @@
 #
 # Guards:
 #   patrol-canary-run-count:
-#     1. the mode calls `gh run list --repo <REPOSITORY> --workflow
-#        <PATROL_FILE> --limit 100 --json createdAt --jq '…'` — the
-#        patrol file, not the alert file, must be the watched workflow
-#        (counting the alert workflow's runs would report a healthy
-#        patrol while the patrol is dead — the exact false negative
-#        #837 filed);
-#     2. the jq filter's window comparison and length projection are
-#        present in the recorded argv;
+#     1. the mode calls `gh api repos/<REPOSITORY>/actions/workflows/
+#        <PATROL_FILE>/runs?created=<ISO>..*&per_page=1 --jq
+#        '.total_count'` — the patrol file, not the alert file, must be
+#        the watched workflow (counting the alert workflow's runs would
+#        report a healthy patrol while the patrol is dead — the exact
+#        false negative #837 filed), `created=` bounds the count to the
+#        window at the API, and `.total_count` (the server-computed
+#        window total) is the count — counting a fetched page instead
+#        re-opens the #846 page-ceiling class the canary-run-count fix
+#        closed there (a page is capped by whatever limit fetched it);
+#     2. the `created=` value is a UTC ISO timestamp starting an
+#        open-ended `..*` range, and `per_page=1` keeps the query to
+#        one run body (the total, not a run list, is the count);
 #     3. a successful query prints exactly one `run_count=<N>` line;
+#     3b. a window holding more runs than any gh page (150) prints its
+#        exact count — the red-first case for the ceiling defect,
+#        mirrored from canary-run-count Case 1c;
 #     4. a failed `gh` query exits 1 with a diagnostic on stderr and
 #        never prints a count — so a dead query reds the future canary
 #        step instead of reading as a clean window;
@@ -85,8 +93,8 @@ make_stub_gh() {
   cat > "$dir/gh" <<STUB
 #!/usr/bin/env bash
 printf '%s\n' "\$*" > "$dir/gh.argv"
-case "\$1 \$2" in
-  "run list") ;;
+case "\$1" in
+  api) ;;
   *) echo "unexpected gh invocation: \$*" >&2; exit 99 ;;
 esac
 _emit() { printf '%s' "\$1" >&2; printf '%s' "\$2"; exit $exit_code; }
@@ -113,20 +121,50 @@ else
   fail_count=$((fail_count + 1))
 fi
 
-# The argv the query must keep: --workflow must be scoped to the PATROL
-# file (the #837 finding: counting anything else reports a healthy
-# patrol while the patrol is dead), --limit 100 keeps the window honest
-# past gh's 20-run default, and the jq filter must both compare
-# createdAt against the window boundary and project a length.
+# The argv the query must keep: the endpoint must be scoped to the
+# PATROL file (the #837 finding: counting anything else reports a
+# healthy patrol while the patrol is dead), the created= range
+# parameter must bound the count to the window at the API, and the
+# count must be the server-computed `.total_count`, not a count of
+# fetched runs (a fetched page is capped by whatever limit fetched it;
+# counting it re-opens the #846 page-ceiling class no matter how the
+# page is bounded).
 argv="$(cat "$stub1/gh.argv")"
-assert_contains "patrol run-count argv subcommand" "$argv" "run list"
-assert_contains "patrol run-count argv --repo" "$argv" " --repo kubestellar/homebrew-tap"
-assert_contains "patrol run-count argv --workflow" "$argv" \
-  " --workflow startup-failure-patrol.yml"
-assert_contains "patrol run-count argv --limit" "$argv" " --limit 100"
-assert_contains "patrol run-count argv --json" "$argv" " --json createdAt"
-assert_contains "patrol run-count argv window select" "$argv" "select(.createdAt >="
-assert_contains "patrol run-count argv length projection" "$argv" "| length"
+assert_contains "patrol run-count argv subcommand" "$argv" "api"
+assert_contains "patrol run-count argv workflow endpoint" "$argv" \
+  "repos/kubestellar/homebrew-tap/actions/workflows/startup-failure-patrol.yml/runs"
+assert_contains "patrol run-count argv total_count projection" "$argv" ".total_count"
+assert_contains "patrol run-count argv per_page=1" "$argv" "per_page=1"
+
+# --- Case 1b: the window is passed server-side (the canary-run-count
+# Case 1b contract, mirrored here): `created=<ISO>..*` bounds the
+# count to the window at the API, and the count is the server's own
+# total, exact no matter how many runs the window holds. The patrol
+# itself runs once a day today, but the mirror must not re-open the
+# #846 page-ceiling class for any watched file whose run rate grows
+# past any page.
+assert_contains "patrol run-count argv server-side window" "$argv" "created="
+assert_contains "patrol run-count argv window is open-ended" "$argv" "..*"
+if printf '%s' "$argv" | grep -qE -- 'created=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\.\.\*'; then
+  echo "OK (patrol run-count argv created ISO shape)"
+else
+  echo "FAIL (patrol run-count argv created ISO shape): created= value is not a UTC ISO timestamp followed by ..*: $argv"
+  fail_count=$((fail_count + 1))
+fi
+
+# --- Case 1c: a window with more runs than any page counts exactly
+# (the canary-run-count Case 1c contract, mirrored): the pre-fix
+# mirror cannot produce a count above 100, so this is the red-first
+# case for the ceiling defect on the mirror's own query.
+stub1c="$work_dir/stub1c"
+make_stub_gh "$stub1c" "150" 0
+output=$(GH="$stub1c/gh" \
+  PATROL_FILE="startup-failure-patrol.yml" \
+  REPOSITORY="kubestellar/homebrew-tap" \
+  "$SCRIPT" patrol-canary-run-count 2>&1)
+code=$?
+assert_exit_code "patrol run-count over-page exit" 0 "$code"
+assert_contains "patrol run-count over-page line" "$output" "run_count=150"
 
 # --- Case 2: zero patrol runs still prints run_count=0 and exits 0 ---
 stub2="$work_dir/stub2"
@@ -175,7 +213,7 @@ output=$(GH="$stub3/gh" \
 code=$?
 assert_exit_code "patrol run-count failed-query exit" 1 "$code"
 assert_contains "patrol run-count failed-query diagnostic" "$output" \
-  "patrol-canary-run-count: gh run list failed"
+  "patrol-canary-run-count: gh api failed"
 assert_not_contains "patrol run-count failed-query no count line" "$output" "run_count="
 
 # --- Case 4: missing REPOSITORY → exit 1, useful message ---

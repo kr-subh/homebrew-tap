@@ -24,6 +24,14 @@
 #      silently start emitting empty FAILED_JOBS after an env-var
 #      rename.
 #
+# Every child invocation below runs the script through
+# `${SHELL_COVERAGE_BASH:-bash}` (expanded before `env -i` clears the
+# environment) so the shell coverage gate can see into this suite's
+# children. Without it, `env -i PATH=... bash "$SCRIPT"` strips kcov's
+# child instrumentation and the entire failed-jobs mode body reads as
+# uncovered in the merged report while every case here passes - the
+# env-sanitizing variant of the #741/#824 child blind spot.
+#
 # Usage: scripts/test_workflow_failure_notify_failed_jobs.sh
 # Exit status: 0 if all assertions pass, 1 otherwise.
 
@@ -64,7 +72,7 @@ stub1="$work_dir/stub1"
 make_stub_gh "$stub1" 0 "formula-fuzz, brew-audit-and-install (ubuntu-latest)"
 output=$(env -i PATH="$stub1:/usr/bin:/bin" \
   REPOSITORY="kubestellar/homebrew-tap" RUN_ID="123456789" \
-  bash "$SCRIPT" failed-jobs 2>&1)
+  "${SHELL_COVERAGE_BASH:-bash}" "$SCRIPT" failed-jobs 2>&1)
 code=$?
 assert_exit_code "gh-success exit" 0 "$code"
 assert_contains "gh-success propagates stdout" "$output" \
@@ -93,7 +101,7 @@ make_stub_gh "$stub2" 1 "this-should-not-appear"
 stderr_file="$work_dir/case2-stderr.txt"
 output=$(env -i PATH="$stub2:/usr/bin:/bin" \
   REPOSITORY="kubestellar/homebrew-tap" RUN_ID="42" \
-  bash "$SCRIPT" failed-jobs 2>"$stderr_file")
+  "${SHELL_COVERAGE_BASH:-bash}" "$SCRIPT" failed-jobs 2>"$stderr_file")
 code=$?
 stderr_output=$(cat "$stderr_file")
 assert_exit_code "gh-failure exit is still 0" 0 "$code"
@@ -114,7 +122,7 @@ stub3="$work_dir/stub3"
 make_stub_gh "$stub3" 0 ""
 output=$(env -i PATH="$stub3:/usr/bin:/bin" \
   REPOSITORY="kubestellar/homebrew-tap" RUN_ID="7" \
-  bash "$SCRIPT" failed-jobs 2>&1)
+  "${SHELL_COVERAGE_BASH:-bash}" "$SCRIPT" failed-jobs 2>&1)
 code=$?
 assert_exit_code "gh-empty exit" 0 "$code"
 if [ -n "$output" ]; then
@@ -124,7 +132,7 @@ fi
 # --- Case 4: missing REPOSITORY → exit 1, useful message ---
 output=$(env -i PATH="$stub1:/usr/bin:/bin" \
   RUN_ID="1" \
-  bash "$SCRIPT" failed-jobs 2>&1)
+  "${SHELL_COVERAGE_BASH:-bash}" "$SCRIPT" failed-jobs 2>&1)
 code=$?
 assert_exit_code "missing REPOSITORY exit" 1 "$code"
 assert_contains "missing REPOSITORY message" "$output" \
@@ -133,7 +141,7 @@ assert_contains "missing REPOSITORY message" "$output" \
 # --- Case 5: missing RUN_ID → exit 1, useful message ---
 output=$(env -i PATH="$stub1:/usr/bin:/bin" \
   REPOSITORY="kubestellar/homebrew-tap" \
-  bash "$SCRIPT" failed-jobs 2>&1)
+  "${SHELL_COVERAGE_BASH:-bash}" "$SCRIPT" failed-jobs 2>&1)
 code=$?
 assert_exit_code "missing RUN_ID exit" 1 "$code"
 assert_contains "missing RUN_ID message" "$output" \

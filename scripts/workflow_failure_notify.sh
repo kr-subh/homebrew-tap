@@ -47,10 +47,12 @@
 #
 # check-existing-issue mode uses (called by the `Check for existing open
 # issue` step in .github/workflows/scheduled-workflow-failure-issue.yml,
-# which previously inlined the same `gh issue list … --jq …` dedup
-# snippet untested):
+# by the same-titled step of startup-failure-patrol.yml, and inline by
+# alert-canary.yml — which previously inlined the same
+# `gh issue list … --jq …` dedup snippet untested):
 #   REPOSITORY      - e.g. "kubestellar/homebrew-tap"
 #   WORKFLOW_NAME   - e.g. "Fuzzing"
+#   GH              - override the gh binary (used by tests)
 # check-existing-issue prints two lines, mirroring the step's
 # $GITHUB_OUTPUT contract:
 #   exists=true|false
@@ -60,7 +62,16 @@
 # query narrows the candidate set; the `select(.title == …)` jq filter
 # then enforces an exact match so a workflow name that is a substring of
 # another, e.g. "CodeQL" vs. "CodeQL Analysis", cannot dedup onto the
-# wrong issue).
+# wrong issue). A failed `gh issue list` query is FATAL: exit 1 with a
+# diagnostic on stderr, never an `exists=false` line — the exact
+# failed-query-is-fatal policy canary-run-count established for its own
+# query. Before this, a dead dedup query (auth hiccup, rate limit, API
+# outage) read as "no open issue" in all three calling workflows: the
+# alert workflow and the patrol each filed a duplicate tracker for a
+# burst already being tracked, and the canary opened a second
+# workflow-failure issue for an alarm already filed — the silent branch
+# was the empty-`$existing` path, which the plain unredirected command
+# substitution handed to on any gh failure.
 #
 # canary-run-count mode uses (called by the same
 # .github/workflows/alert-canary.yml step as canary-body, after its own
@@ -74,10 +85,19 @@
 # canary-run-count prints a single line `run_count=<N>` (N >= 0) on a
 # successful query, mirroring the `issue_number=<N>` line contract
 # check-existing-issue already established, so the workflow can consume
-# it with the same `sed -n 's/^run_count=//p'` shape. gh's stderr is
-# kept off stdout (warnings pass through to this script's own stderr,
+# it with the same `sed -n 's/^run_count=//p'` shape. The count is the
+# Actions API's server-computed `total_count` for the lookback window:
+# the query hits `repos/<repo>/actions/workflows/<file>/runs` with the
+# window passed server-side as the `created=<ISO>..*` range parameter
+# (the same mechanism startup_failure_patrol.sh list-runs uses for its
+# lookback, #846) and `per_page=1`, so the count is exact no matter how
+# many runs the window holds — counting a fetched page instead (gh run
+# list --limit 100, the pre-#899 shape, or #899's window-bounded page)
+# can only produce `min(runs_in_window, 100)`, which read as exactly
+# `100` while this repository's 24h window held 116+ runs. gh's stderr
+# is kept off stdout (warnings pass through to this script's own stderr,
 # where the workflow's log still shows them) so a successful-but-warned
-# query cannot pollute the count line. A failed `gh run list` query is
+# query cannot pollute the count line. A failed `gh api` query is
 # fatal: exit 1 with a diagnostic on stderr, so a dead canary fails its
 # job instead of falling into the COUNT-empty false alarm branch (see
 # the inline-`gh` contract note in the case arm).
@@ -163,7 +183,8 @@
 # workflow's workflow_run arm fires only when a patrol run completes,
 # and the canary today checks only scheduled-workflow-failure-issue.yml
 # (#837). The mode carries the same single `run_count=<N>` line
-# contract and the same failed-query-is-fatal policy as canary-run-count
+# contract, the same exact server-computed `total_count` window count,
+# and the same failed-query-is-fatal policy as canary-run-count
 # (exit 1, diagnostic on stderr, never a zero or empty count), so the
 # future workflow step can be a mirror of the existing one.
 # patrol-canary-body is canary-body with the failure-mode wording the
@@ -318,16 +339,45 @@ case "$mode" in
   check-existing-issue)
     require REPOSITORY
     require WORKFLOW_NAME
+    # A dead dedup query must read as a dead dedup query, never as
+    # "no open issue": the plain command substitution below handed gh's
+    # failure (auth hiccup, rate limit, API outage) to the empty-
+    # $existing branch — exists=false, exit 0 — in every calling
+    # workflow, so the alert workflow and the patrol each filed a
+    # duplicate burst tracker for a burst one open tracker was already
+    # tracking, and the canary opened a second workflow-failure issue
+    # for an alarm it had already filed. The capture-into-variable
+    # shape (stderr merged into the captured text on failure, like
+    # list-runs, but kept separate on success via a scratch file, like
+    # canary-run-count: a successful query that warns on stderr must
+    # not pollute the issue_number line) makes the failure fatal here,
+    # the same failed-query-is-fatal policy canary-run-count,
+    # patrol-canary-run-count, weekly-stale and list-runs already
+    # enforce for their queries.
+    gh_bin="${GH:-gh}"
+    gh_stderr="$(mktemp)"
+    trap 'rm -f "$gh_stderr"' EXIT
     search_title="Workflow failure: ${WORKFLOW_NAME}"
     export SEARCH_TITLE="$search_title"
-    existing=$(gh issue list \
+    if ! existing="$("$gh_bin" issue list \
       --repo "$REPOSITORY" \
       --state open \
       --label "workflow-failure" \
       --search "in:title \"${search_title}\"" \
       --json number,title \
       --jq '.[] | select(.title == env.SEARCH_TITLE) | .number' \
-    )
+      2>"$gh_stderr")"; then
+      echo "workflow_failure_notify.sh: check-existing-issue: gh issue list failed for repo=${REPOSITORY} workflow=${WORKFLOW_NAME}: $(cat "$gh_stderr")" >&2
+      exit 1
+    fi
+    # gh warned but succeeded: keep the warning visible in the calling
+    # workflow's log (stderr passes through untouched by command
+    # substitution) while stdout keeps the two-line $GITHUB_OUTPUT
+    # contract — a successful-but-warned query cannot corrupt the
+    # issue_number line the workflow strips with sed.
+    if [ -s "$gh_stderr" ]; then
+      cat "$gh_stderr" >&2
+    fi
     if [ -n "$existing" ]; then
       printf 'exists=true\n'
       printf 'issue_number=%s\n' "$existing"
@@ -365,13 +415,30 @@ case "$mode" in
     # EXIT trap, so no cleanup on the success path is needed.
     gh_stderr="$(mktemp)"
     trap 'rm -f "$gh_stderr"' EXIT
-    if ! runs_json="$("$gh_bin" run list \
-      --repo "$REPOSITORY" \
-      --workflow "$ALERT_FILE" \
-      --limit 100 \
-      --json createdAt \
-      --jq "[.[] | select(.createdAt >= \"$(date -u -d "${window_hours} hours ago" +%Y-%m-%dT%H:%M:%SZ)\")] | length" 2>"$gh_stderr")"; then
-      echo "workflow_failure_notify.sh: canary-run-count: gh run list failed for repo=${REPOSITORY} workflow=${ALERT_FILE}: $(cat "$gh_stderr")" >&2
+    # The count is the Actions API's own server-computed `total_count`
+    # for the window, not a count of the runs gh happens to fetch: the
+    # endpoint is queried directly (`gh api` on
+    # actions/workflows/<file>/runs) with the lookback passed
+    # server-side as the `created=<since>..*` range parameter (the same
+    # mechanism startup_failure_patrol.sh list-runs uses for its
+    # lookback, #846) and `per_page=1`, so one run body crosses the wire
+    # while `.total_count` carries the exact in-window total. The first
+    # fix for the #846 page-ceiling class here (#899) kept `gh run list
+    # --limit 100` and only bounded the page to the window server-side,
+    # which made the count `min(runs_in_window, 100)`: on 2026-12-08 the
+    # watched workflow's 24h window held 116+ runs and the mode still
+    # printed exactly `100` (verified live against this repository),
+    # while the runbook and the pending CANARY_SUMMARY record's spec
+    # taught that number as the measured window. Counting the fetched
+    # page can only ever produce a page count; `total_count` is the
+    # window count with no pagination loop and no client-side clock-skew
+    # filter to keep in agreement with the server boundary (the window
+    # is stated once, in the `created=` parameter).
+    since_iso="$(date -u -d "${window_hours} hours ago" +%Y-%m-%dT%H:%M:%SZ)"
+    if ! runs_json="$("$gh_bin" api \
+      "repos/${REPOSITORY}/actions/workflows/${ALERT_FILE}/runs?created=${since_iso}..*&per_page=1" \
+      --jq '.total_count' 2>"$gh_stderr")"; then
+      echo "workflow_failure_notify.sh: canary-run-count: gh api failed for repo=${REPOSITORY} workflow=${ALERT_FILE}: $(cat "$gh_stderr")" >&2
       exit 1
     fi
     # gh warned but succeeded: keep the warning visible in the canary
@@ -393,20 +460,23 @@ case "$mode" in
   patrol-canary-run-count)
     # Mirror of canary-run-count with the watched file bound to the
     # patrol (#837): every comment there about the false-alarm branch
-    # and the single-line contract applies verbatim here.
+    # and the single-line contract applies verbatim here — including
+    # the exact `total_count` window count canary-run-count reads (see
+    # the comment block in that arm for the page-ceiling defect class
+    # it closes for good; the patrol itself is a once-a-day workflow,
+    # but the mirror must not re-open the class for any watched file
+    # whose run rate grows past any page).
     require REPOSITORY
     require PATROL_FILE
     gh_bin="${GH:-gh}"
     window_hours="${WINDOW_HOURS:-24}"
     gh_stderr="$(mktemp)"
     trap 'rm -f "$gh_stderr"' EXIT
-    if ! runs_json="$("$gh_bin" run list \
-      --repo "$REPOSITORY" \
-      --workflow "$PATROL_FILE" \
-      --limit 100 \
-      --json createdAt \
-      --jq "[.[] | select(.createdAt >= \"$(date -u -d "${window_hours} hours ago" +%Y-%m-%dT%H:%M:%SZ)\")] | length" 2>"$gh_stderr")"; then
-      echo "workflow_failure_notify.sh: patrol-canary-run-count: gh run list failed for repo=${REPOSITORY} workflow=${PATROL_FILE}: $(cat "$gh_stderr")" >&2
+    since_iso="$(date -u -d "${window_hours} hours ago" +%Y-%m-%dT%H:%M:%SZ)"
+    if ! runs_json="$("$gh_bin" api \
+      "repos/${REPOSITORY}/actions/workflows/${PATROL_FILE}/runs?created=${since_iso}..*&per_page=1" \
+      --jq '.total_count' 2>"$gh_stderr")"; then
+      echo "workflow_failure_notify.sh: patrol-canary-run-count: gh api failed for repo=${REPOSITORY} workflow=${PATROL_FILE}: $(cat "$gh_stderr")" >&2
       exit 1
     fi
     if [ -s "$gh_stderr" ]; then

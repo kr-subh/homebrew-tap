@@ -37,6 +37,15 @@
 #      even with a stub brew that would report matches — the "set" arm
 #      wins over the `elif command -v brew` arm.
 #
+# Every child invocation below runs the script through
+# `${SHELL_COVERAGE_BASH:-bash}` (expanded before `env -i` clears the
+# environment) so the shell coverage gate can see into this suite's
+# children. Without it, `env -i PATH=... bash "$SCRIPT"` strips kcov's
+# child instrumentation and the entire `command -v brew` arm this file
+# exists to exercise reads as uncovered in the merged report while every
+# case here passes - the env-sanitizing variant of the #741/#824 child
+# blind spot.
+#
 # Usage: scripts/test_brew_ci_summary_brew_path.sh
 # Exit status: 0 if all assertions pass, 1 otherwise.
 
@@ -92,11 +101,11 @@ run_case() {
     # Unset: do NOT pass INSTALLED_FORMULAE at all.
     output=$(env -i PATH="$stub_dir:/usr/bin:/bin" \
       FORMULA_DIR="$formula_dir" JOB_STATUS="success" MATRIX_OS="ubuntu-latest" \
-      bash "$SCRIPT" 2>&1)
+      "${SHELL_COVERAGE_BASH:-bash}" "$SCRIPT" 2>&1)
   else
     output=$(env -i PATH="$stub_dir:/usr/bin:/bin" \
       FORMULA_DIR="$formula_dir" JOB_STATUS="success" MATRIX_OS="ubuntu-latest" \
-      INSTALLED_FORMULAE="$installed" bash "$SCRIPT" 2>&1)
+      INSTALLED_FORMULAE="$installed" "${SHELL_COVERAGE_BASH:-bash}" "$SCRIPT" 2>&1)
   fi
   exit_code=$?
 

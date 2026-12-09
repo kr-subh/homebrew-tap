@@ -123,13 +123,13 @@ console release you want to install
 ([browse releases](https://github.com/kubestellar/console/releases)):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kubestellar/console/v0.4.0/start.sh | bash
+curl -fsSL https://raw.githubusercontent.com/kubestellar/console/v0.4.1/start.sh | bash
 ```
 
 Prefer to review the script before executing it (the recommended path):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kubestellar/console/v0.4.0/start.sh -o /tmp/kc-console-start.sh
+curl -fsSL https://raw.githubusercontent.com/kubestellar/console/v0.4.1/start.sh -o /tmp/kc-console-start.sh
 less /tmp/kc-console-start.sh    # audit it
 bash /tmp/kc-console-start.sh
 ```
@@ -153,6 +153,16 @@ wrapper of the Homebrew formula removed in #22):
 |---------------------|-------------|---------|
 | `GITHUB_CLIENT_ID` | GitHub OAuth client ID (optional) | (none) |
 | `GITHUB_CLIENT_SECRET` | GitHub OAuth client secret (optional) | (none) |
+| `FEEDBACK_GITHUB_TOKEN` | GitHub PAT for the in-console Contribute / Bug Report dialog (optional; `GITHUB_TOKEN` is accepted as an alias) | (none) |
+| `FRONTEND_URL` | Public URL the console advertises for itself, used when the reverse proxy in front of it is not on the same origin (optional) | `http://localhost:8080` |
+
+The first two variables are read by `start.sh` itself; the last two are read
+by the console binary the script launches (`start.sh` persists whatever is in
+`.env` and exports it before starting the binary, so all four reach the
+console through the same file). When `FEEDBACK_GITHUB_TOKEN` is unset and
+stdin is not a terminal (as with `curl | bash`), the script prints a note
+telling you to add it to `.env` to enable issue submission; run it
+interactively and it prompts for the token instead.
 
 To enable GitHub OAuth login, create `.env` either in the install directory
 (`./kubestellar-console/.env`) or in the directory you run the script from —
@@ -163,6 +173,8 @@ mkdir -p ./kubestellar-console
 cat > ./kubestellar-console/.env <<'EOF'
 GITHUB_CLIENT_ID=your-client-id
 GITHUB_CLIENT_SECRET=your-client-secret
+# Optional: enables the Contribute / Bug Report dialog
+FEEDBACK_GITHUB_TOKEN=your-feedback-token
 EOF
 ```
 

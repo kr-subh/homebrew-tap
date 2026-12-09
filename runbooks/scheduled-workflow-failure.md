@@ -29,6 +29,19 @@ The alert workflow itself is monitored by
 `Workflow failure: Open Issue on Scheduled Workflow Failure`. Check whether the
 workflow was disabled (60 days of inactivity) or its trigger list was broken.
 
+A red run of the alert workflow, the patrol, or the canary whose
+`Check for existing open issue` step log says `gh issue list failed` is
+the **dead dedup query** mode: the dedup step's query itself failed
+(rate limit, API outage, expired token), and the step fails the job
+instead of reporting `exists=false`. A dedup query that fails and reads
+as "no open issue" would have each of the three workflows file a
+*duplicate* tracker/issue for something an open issue was already
+tracking, so the failed-query-is-fatal policy is deliberate — the same
+rule the canary's run-count query follows. Nothing was filed by that
+run; re-run the workflow (or wait for its next trigger) once the `gh`
+failure clears, and check whether the burst/failure it was about to
+dedup onto is still open before assuming it needs re-filing.
+
 The canary will cover the patrol's own liveness too once the workflow step
 tracked in
 [#837](https://github.com/kubestellar/homebrew-tap/issues/837) lands: a
@@ -60,6 +73,47 @@ itself may be perfectly healthy; retry the run once the `gh` failure (auth,
 rate limit, API) clears. Distinguish it from the **no-runs alarm** above,
 which surfaces as a filed issue (and a red run that filed it) and means the
 alert workflow really has not run in 24h.
+
+The count that step echoes is a **window count, not a page count**: the mode
+reads the Actions API's server-computed `total_count` for its 24h lookback
+(`gh api` on the workflow's runs endpoint, the window passed server-side as
+the `created=` range parameter — the same mechanism the patrol's `list-runs`
+uses), so the `Alert workflow runs since …: <N>` line counts every run
+inside the window no matter how many there are. Getting here took two
+steps, and both matter when reading older run logs: an active PR day
+(2026-12-07: 182 alert-workflow runs in 24h, every completed run of a
+watched workflow spawning one) first made the echo read `100` — gh's
+`--limit 100` page ceiling, indistinguishable from a day with exactly 100
+runs — and the window-bounded-page fix alone still reported `min(
+runs_in_window, 100)`, verified live on 2026-12-08 when the echo read
+exactly `100` against a 116+-run window. The alarm decision (`> 0`) was
+never wrong in either state, but the echoed count was; treat any count of
+exactly 100 on a busy day in a run log predating the `total_count` fix as a
+page ceiling, not a window count.
+
+The patrol's own list walk carries the same rule one tier up, because its
+page cap could truncate without any signal: `startup_failure_patrol.sh
+list-runs` walks up to 10 pages of 100 raw `startup_failure` runs
+(`MAX_PAGES`), and before the guard landed, a window holding more than
+1000 raw runs stopped at the cap with exit 0 and no marker anywhere — the
+workflow's `run_count`, the burst body's counts and the `PATROL_SUMMARY`
+record would all have carried 1000 (the cap, not the window), dropping
+exactly the oldest runs that establish burst duration. The walk now reads
+the API's server-computed `total_count` for the same window (the field
+`canary-run-count` reads, same mechanism) and **fails the patrol run**
+when the window holds more than the cap fetched: a red `Startup Failure
+Patrol` run whose `List startup_failure runs in the lookback window` step
+log says `page cap truncated the window` is that mode — the diagnostic
+names both numbers (the API's window total and the fetched total) and the
+remedy (raise `MAX_PAGES` in `scripts/startup_failure_patrol.sh`); the
+burst is real and likely larger than the last filed issue says, so verify
+the window by hand against the Actions API while the cap is raised. A
+capped walk whose response carried no `total_count` at all fails the same
+way (`carried no total_count to verify the window against`) rather than
+assuming the window was complete. Distinguish both from the patrol's
+ordinary red runs: a failed query says `gh api failed`, and a failing
+patrol *step* (not the query) is the alert workflow's own
+`workflow_run` arm firing on `Workflow failure: Startup Failure Patrol`.
 
 The weekly workflows are covered by the canary's weekly-liveness half (the
 modes landed; the canary step that invokes them is pending): this runbook's
@@ -140,8 +194,11 @@ reported stale with `age_hours=unknown` — never fresh.
    line says.
 10. For a `workflow PR-filter parity gate: FAIL` banner (the gate mode
    `scripts/check_workflow_paths.py --pr-filter-parity`, run by the
-   `workflow-paths` job of `actionlint`, wired per the spec folded into
-   [#869](https://github.com/kubestellar/homebrew-tap/issues/869)): one
+   `workflow-paths` job of `actionlint`, wired in
+   [#883](https://github.com/kubestellar/homebrew-tap/pull/883) per
+   the spec folded into
+   [#869](https://github.com/kubestellar/homebrew-tap/issues/869),
+   now closed as complete): one
    workflow's `detect-changes` dorny paths-filter list and its
    `on.push.paths` list disagree, meaning the two copies of the same
    PR-relevance list that gate the main job for `pull_request` and
@@ -276,6 +333,94 @@ the process that landed the fix, one day after the rule landed. When the
 next patrol fix merges, run
 `gh workflow run startup-failure-patrol.yml --repo kubestellar/homebrew-tap`
 - the record above is what waiting for the cron costs.
+
+#### The burst's second day, and the patrol's second firing (2026-12-07 record)
+
+The burst ran into a second day the patrol covered, and the patrol filed it:
+run [47779961955](https://github.com/kubestellar/homebrew-tap/actions/runs/47779961955)
+(2026-12-07 08:24 UTC, `success`) found **92 in-window runs
+across 17 branches** (26-hour lookback, i.e. from 2026-12-06 ~06:24 UTC) and, finding
+no open burst tracker (the Dec-6 one, #867, had been closed completed at
+06:11:38Z after its window's runs ended), auto-filed
+[#890](https://github.com/kubestellar/homebrew-tap/issues/890) as a fresh
+tracker. Per day inside the window: 51 on 2026-12-06, 41 on 2026-12-07
+through the 07:50:59Z event (the four dependabot bumps of that morning -
+`codeql-action`, `ruby/setup-ruby`, `Homebrew/actions/setup-homebrew`, and
+the `coverage` pip bump - each contributed a four-workflow set, PR #888's
+branch among them). Per workflow: PR Verifier 32, Copilot PR Automation 28,
+Greetings 16, AI Fix with Copilot 16. Still zero `pull_request_target`
+successes in this repository since 2026-11-30, and the four workflow files
+remain unchanged since `bf2132a` (2026-11-10).
+
+This firing is the patrol working as designed on its second live burst day:
+detecting, deduplicating on the stable title, and filing with the full
+per-run table when no open tracker exists (the same one-tracker-per-burst
+shape the Dec-6 firing demonstrated by commenting instead). The
+classification is unchanged (external, sibling-correlated - the same window
+produced `startup_failure` runs in every sibling `kubestellar/*`
+repository, e.g. `kubestellar-mcp` at 09:42Z and `console` at 09:07Z),
+so the response ladder's step 2 applies: no workflow churn. From this
+firing forward #890 is the running count record for the class in this
+repository; its dated patrol comments (or the clean-window all-clear the
+Closing the Loop section describes) are the tracker's continuation.
+
+#### The burst's third day, and the patrol's third firing (2026-12-08 record)
+
+The burst ran into a third consecutive day the patrol covered, and the
+patrol filed it again: run
+[48018710200](https://github.com/kubestellar/homebrew-tap/actions/runs/48018710200)
+(2026-12-08 08:21 UTC, `success`, `PATROL_SUMMARY:
+{"status":"burst","run_count":"66","lookback_hours":26,"action":"issue"}`)
+found **66 in-window runs across 15 branches** (26-hour lookback, i.e.
+from 2026-12-07 ~06:21 UTC; re-derived from the Actions API: 42 on
+2026-12-07 through the 16:28:58Z event, 24 on 2026-12-08 through the
+04:54:17Z event - the four dependabot bumps of Dec-7 morning, PR #893's
+record branch and the `scanner/fix-884`,
+`quality/fix-env-i-coverage-blind-spot` and
+`telemetry/patrol-list-runs-exact-count` branches among the 15). Per
+workflow: PR Verifier 20, Copilot PR Automation 16, Greetings 15, AI
+Fix with Copilot 15. Still zero `pull_request_target` successes in
+this repository since 2026-11-30T07:49:54Z (the newest success on
+record), and the four workflow files remain unchanged since `bf2132a`
+(2026-11-10).
+
+The reason this firing *filed* rather than commented is the second
+premature close the Closing the Loop section's audit records, and it is
+worth reading as the exact cost the closing-keyword ban predicts: the
+Dec-7 tracker
+[#890](https://github.com/kubestellar/homebrew-tap/issues/890) was
+closed at 2026-12-07T11:23:15Z by the merge of the *record* PR
+[#893](https://github.com/kubestellar/homebrew-tap/pull/893) (its body
+carried `Closes #890`) with in-class runs still appearing in this
+repository hours later (through 16:28:58Z) and the burst verifiably
+live in every sibling; `scripts/check_burst_tracker_closes.py --audit`
+flags it as a contract violation (closed with no clean-window all-clear
+comment on its timeline), the same verdict it returns for #867. The
+consequence landed on this firing: with no open tracker to comment on,
+the patrol's dedup arm could not attach the Dec-8 window to the Dec-7
+timeline, so the count record forked into a third issue,
+[#906](https://github.com/kubestellar/homebrew-tap/issues/906), and the
+per-day continuity (Dec-6 #867 → Dec-7 #890 → Dec-8 #906) now lives
+only in this runbook's dated subsections.
+
+The classification is re-derived per the ladder, not inherited: same
+signature on the newest window run
+([47990080047](https://github.com/kubestellar/homebrew-tap/actions/runs/47990080047),
+PR Verifier, 04:54:17Z: zero jobs from the runs/jobs API), and
+sibling-correlated across all five siblings in the same window
+(`kubestellar-mcp` at 08:21:35Z, `console-marketplace` at 08:20:08Z,
+`docs` at 07:57:20Z, `console-kb` at 07:16:26Z, `console` at
+07:42:17Z). At 2026-12-08 ~18:00Z the burst was still 100% in-class
+org-wide - every `pull_request_target` run of the day in all six
+repositories concluded `startup_failure` (this repository 32 through
+12:06:10Z, `console` 517 through 17:57:13Z, `console-kb` 63, `docs` 71,
+`console-marketplace` 77, `kubestellar-mcp` 58) with zero successes -
+while `pull_request`-triggered workflows in the same repositories
+succeeded on the same heads. The response ladder's step 2 applies: no
+workflow churn. From this firing forward #906 is the running count
+record for the class in this repository; its dated patrol comments (or
+the clean-window all-clear the Closing the Loop section describes) are
+the tracker's continuation.
 
 ### Why it is not a local defect
 
@@ -428,10 +573,11 @@ done
   the burst recurs, the patrol comments or re-files within its next
   26-hour window.
 - **Never put a closing keyword (`Fixes`/`Closes`/`Resolves`) for the
-  auto-filed issue in the fix PR's body or commits.** GitHub applies the
-  keyword the moment the PR merges into the default branch, which closes the
-  issue with no green run at all — the rule above is then violated by
-  automation before any human can apply it. That is not hypothetical: PR
+  auto-filed issue in ANY PR's body or commits - fix, record, or docs.**
+  GitHub applies the keyword the moment the PR merges into the default
+  branch, which closes the issue with no green run at all — the rule above
+  is then violated by automation before any human can apply it. That is
+  not hypothetical: PR
   [#843](https://github.com/kubestellar/homebrew-tap/pull/843) closed
   `Workflow failure: Startup Failure Patrol` (#842) with `Fixes #842` two
   seconds after merging and two seconds *before* the `actionlint` push run
@@ -440,6 +586,55 @@ done
   instead and close it manually once the passing run exists (the
   half-fix-closes-the-tracker pattern this rule guards against is the same
   one the 2026-01-29 clobber postmortem records under What Went Poorly).
+- **The 2026-12-07 morning widened that rule's scope: all three close kinds
+  violated the burst-tracker contract while the burst was verifiably
+  live.** A *fix* PR's keyword (#879's `Fixes #867`, whose own body said
+  "the issue stays open until a real clean window delivers the
+  all-clear") closed #867 at 02:07:14Z - the keyword outran the PR's
+  stated intent at merge time, and the rule it violated landed in that
+  same PR. A *record* PR's keyword (#893's `Closes #890`, documenting the
+  patrol's second firing) closed #890 at 11:23:15Z with 83 in-class runs
+  already in the window and the newest four minutes old; a record PR
+  changes no code, so its keyword closes the tracker with no run of
+  anything to justify it. And a direct close with no all-clear comment
+  closed #867 again at 06:11:38Z, minutes after a reopen comment had
+  documented 82 in-window runs. The cost is structural, not cosmetic:
+  every premature close of an open tracker forces the patrol to file a
+  *fresh* issue rather than comment on the existing one (#867 closed
+  06:11:38Z, re-filed as #890 at 08:24:03Z by the same patrol), and the
+  clean-window all-clear the closed issue was waiting for lands on a dead
+  timeline no maintainer is watching. **That cost was realized on the very
+  next firing:** #893's `Closes #890` closed the Dec-7 tracker while the
+  burst ran on, and the patrol's Dec-8 08:21 UTC firing - finding no open
+  tracker to comment on - filed
+  [#906](https://github.com/kubestellar/homebrew-tap/issues/906) as a
+  third fresh issue, so the per-day count record is now split across
+  three issues (#867, #890, #906) instead of continuing as dated comments
+  on one. The ban's scope statement ("ANY PR kind - fix, record, or
+  docs") was written from exactly this shape two days before it fired
+  again; this line is the receipt.
+- **The close event itself is audited, not just trusted.**
+  `scripts/check_burst_tracker_closes.py` re-derives the contract
+  post-hoc: for each closed issue matching the burst-tracker title, a
+  close is compliant only when the issue's own timeline carries the
+  patrol's clean-window all-clear comment (the `## Clean window:
+  pull_request_target startup_failure burst` heading the tested
+  `clean-window-body` mode renders) - a close with no all-clear comment
+  is reported as a contract violation with the evidence, whatever closed
+  it (keyword or hand). Its pure classification logic runs in CI via the
+  `unittest_summary.sh` glob (fixtures, no network); the live `--audit`
+  mode reads the real tracker timeline and is specified to run from the
+  patrol workflow after a workflows-capable lane wires it (the same
+  hand-off shape the parity gate and the canary steps used). The
+  `--audit` mode reads the closed-issue listing to its end (a paged walk
+  over every closed issue and closed PR, not a page-1-only read - the
+  tap crossed 900 closed items in December 2026 and every merged PR
+  pushes older trackers toward page 1's edge, the blind spot #913
+  fixed); a listing still full at the walk's page cap fails loudly
+  rather than auditing a truncated read, and each tracker's comment
+  read stays single-page (measured 2026-12-08 at 11/2/5 comments across
+  the three then-closed trackers - patrol-driven, one comment per daily
+  run).
 - **For a `Startup Failure Patrol` failure specifically, "passes on `main`"
   means a completed patrol run, not a green lint gate.** The patrol has a
   `workflow_dispatch` trigger precisely so a fix can be verified without
